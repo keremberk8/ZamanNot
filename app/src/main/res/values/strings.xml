@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ZamanNot</string>
+    <string name="notification_listener_label">ZamanNot WhatsApp Takip</string>
+    <string name="channel_meeting_confirmed_name">Kesinleşen Toplantılar</string>
+    <string name="channel_meeting_confirmed_desc">Seçili WhatsApp gruplarında saati kesinleşen toplantılar için alarm önerisi bildirimleri</string>
+    <string name="channel_notion_tasks_name">Notion Görevleri</string>
+    <string name="channel_notion_tasks_desc">Sana atanan veya ilgi alanınla eşleşen yeni Notion görevleri</string>
+    <string name="channel_exact_alarm_name">ZamanNot Alarmları</string>
+    <string name="channel_exact_alarm_desc">İleri tarihli toplantılar için kurulan zamanlanmış alarmlar</string>
+    <string name="channel_monitoring_name">Canlı Takip Servisi</string>
+    <string name="channel_monitoring_desc">Notion görevlerini düzenli aralıklarla arka planda kontrol eder</string>
+</resources>
