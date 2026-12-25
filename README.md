@@ -4,7 +4,7 @@ ZamanNot, **Notion görev bildirimleri** ve **seçili WhatsApp gruplarından anl
 
 ## İmzalı Release APK İndirme
 
-- **Direkt İndirme:** [ZamanNot-v1.0.0.apk](https://github.com/keremberk8/ZamanNot/releases/download/v1.0.0/ZamanNot-v1.0.0.apk)
+- **Direkt İndirme:** [ZamanNot-v1.0.0.apk](https://raw.githubusercontent.com/keremberk8/ZamanNot/apk-releases/ZamanNot-v1.0.0.apk)
 - **Sürüm Sayfası:** [GitHub Release v1.0.0](https://github.com/keremberk8/ZamanNot/releases/tag/v1.0.0)
 
 ## Temel Özellikler
