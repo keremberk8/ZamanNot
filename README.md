@@ -9,6 +9,9 @@ ZamanNot, **çevrimdışı öncelikli WhatsApp toplantı/etkinlik takibi (normal
 
 ## v3.0.0: Uygulamanın asıl işi
 
+- **Notion toplantıları:** adında, etiketinde veya veritabanında "toplantı/görüşme/sunum/randevu" geçen ve tarihi olan göreve alarm kendiliğinden kurulur; tarih değişirse taşınır, görev kapanırsa kalkar.
+- **Notion listeleri:** "Bana Atanan" ve "Olduğum Yerler" ayrı. Mevcut bir görev sonradan sana atanırsa yine bildirilir.
+
 Uygulamanın yeni adı **Zaman Note**; paket kimliği aynı kaldı. Ana ekran sade bir ajanda görünümünde: solda saat, ortada plan, sağda alarm.
 
 **WhatsApp'ta planı yakala → göster → zamanında hatırlat.**

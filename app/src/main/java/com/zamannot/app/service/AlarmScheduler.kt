@@ -13,6 +13,7 @@ import com.zamannot.app.data.db.MeetingNoteDao
 import com.zamannot.app.data.db.MeetingNoteEntity
 import com.zamannot.app.data.db.NotionTaskDao
 import com.zamannot.app.data.db.NotionTaskEntity
+import com.zamannot.app.domain.NotionPlanning
 import com.zamannot.app.domain.ReminderPlanner
 import com.zamannot.app.domain.TurkishTextUtils
 import java.time.Instant
@@ -259,7 +260,9 @@ object AlarmScheduler {
             return AlarmScheduleResult(false, 0L, "Geçmiş tarihli göreve alarm kurulamaz.")
         }
 
-        val rawTrigger = dueMillis - leadMinutes * 60_000L
+        val effectiveLead = NotionPlanning.leadMinutes(task.dueDateIso, dueMillis, leadMinutes, now, zoneId)
+            ?: return AlarmScheduleResult(false, 0L, "Bu günün hatırlatma saati geçti.")
+        val rawTrigger = dueMillis - effectiveLead * 60_000L
         val triggerMillis = if (rawTrigger < now + 15_000L) {
             (now + 15_000L).coerceAtMost(dueMillis)
         } else {
@@ -271,7 +274,12 @@ object AlarmScheduler {
             alarmDao.deleteById(existing.id)
         }
 
-        val leadLabel = if (leadMinutes > 0) "$leadMinutes dk önce · " else ""
+        val dayOnly = task.dueDateIso?.contains("T") == false
+        val leadLabel = when {
+            dayOnly -> TurkishTextUtils.formatPlanWhen(dueMillis, true, triggerMillis, zoneId) + " · "
+            effectiveLead > 0 -> "$effectiveLead dk önce · "
+            else -> ""
+        }
         val subtitle = buildString {
             append(leadLabel)
             append(task.databaseTitle)

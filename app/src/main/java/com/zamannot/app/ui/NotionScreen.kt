@@ -58,6 +58,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.zamannot.app.data.db.NotionTaskEntity
 import com.zamannot.app.data.prefs.AppSettings
+import com.zamannot.app.domain.NotionPlanning
 import com.zamannot.app.domain.NotionRelevanceMatcher
 import com.zamannot.app.domain.TurkishTextUtils
 import com.zamannot.app.ui.theme.ZamanNotThemeTokens
@@ -67,8 +68,8 @@ import java.time.ZoneId
 private val TR_ZONE_NOTION: ZoneId get() = ZoneId.systemDefault()
 
 private enum class NotionFilter(val label: String) {
-    ALL("Tümü"),
     ASSIGNED("Bana Atanan"),
+    SHARED("Olduğum Yerler"),
     UPCOMING("Yaklaşanlar"),
     COMPLETED("Tamamlanan")
 }
@@ -90,18 +91,15 @@ fun NotionScreen(
     val extended = ZamanNotThemeTokens.colors
     val nowMillis = System.currentTimeMillis()
 
-    var activeFilter by rememberSaveable { mutableStateOf(NotionFilter.ALL) }
+    var activeFilter by rememberSaveable { mutableStateOf(NotionFilter.ASSIGNED) }
 
     val filteredTasks = remember(tasks, activeFilter, settings.notionUserName) {
         when (activeFilter) {
-            NotionFilter.ALL -> tasks
-            NotionFilter.ASSIGNED -> tasks.filter { task ->
-                !task.isCompleted && (
-                    task.matchType == "ASSIGNED" ||
-                        task.matchType == "MENTIONED" ||
-                        (settings.notionUserName.isNotBlank() &&
-                            task.assigneesText.contains(settings.notionUserName, ignoreCase = true))
-                    )
+            NotionFilter.ASSIGNED -> tasks.filter {
+                !it.isCompleted && NotionPlanning.isMine(it.matchType, it.assigneesText, settings.notionUserName)
+            }
+            NotionFilter.SHARED -> tasks.filter {
+                !it.isCompleted && !NotionPlanning.isMine(it.matchType, it.assigneesText, settings.notionUserName)
             }
             NotionFilter.UPCOMING -> tasks
                 .filter { !it.isCompleted && it.dueTimeMillis != null }
@@ -111,15 +109,9 @@ fun NotionScreen(
     }
 
     val assignedCount = remember(tasks, settings.notionUserName) {
-        tasks.count { task ->
-            !task.isCompleted && (
-                task.matchType == "ASSIGNED" ||
-                    task.matchType == "MENTIONED" ||
-                    (settings.notionUserName.isNotBlank() &&
-                        task.assigneesText.contains(settings.notionUserName, ignoreCase = true))
-                )
-        }
+        tasks.count { !it.isCompleted && NotionPlanning.isMine(it.matchType, it.assigneesText, settings.notionUserName) }
     }
+    val sharedCount = remember(tasks, assignedCount) { tasks.count { !it.isCompleted } - assignedCount }
     val upcomingCount = remember(tasks) { tasks.count { !it.isCompleted && it.dueTimeMillis != null } }
     val completedCount = remember(tasks) { tasks.count { it.isCompleted } }
 
@@ -144,7 +136,7 @@ fun NotionScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Notion Görev Kutusu",
+                                text = "Notion",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -223,8 +215,8 @@ fun NotionScreen(
         item(key = "notion-filters") {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val filterItems = listOf(
-                    NotionFilter.ALL to tasks.size,
                     NotionFilter.ASSIGNED to assignedCount,
+                    NotionFilter.SHARED to sharedCount,
                     NotionFilter.UPCOMING to upcomingCount,
                     NotionFilter.COMPLETED to completedCount
                 )
@@ -269,7 +261,10 @@ fun NotionScreen(
                             text = when {
                                 !settings.hasNotionToken -> "Notion bağlantısı henüz yapılmadı"
                                 tasks.isEmpty() -> "Henüz Notion görevi yok"
+                                activeFilter == NotionFilter.ASSIGNED && settings.notionUserName.isBlank() ->
+                                    "Ayarlardan Notion'da kim olduğunu seç"
                                 activeFilter == NotionFilter.ASSIGNED -> "Sana atanan aktif görev yok"
+                                activeFilter == NotionFilter.SHARED -> "Olduğun yerlerde yeni görev yok"
                                 activeFilter == NotionFilter.UPCOMING -> "Bitiş tarihi olan yaklaşan görev yok"
                                 activeFilter == NotionFilter.COMPLETED -> "Tamamlanan görev bulunmuyor"
                                 else -> "Gösterilecek görev yok"

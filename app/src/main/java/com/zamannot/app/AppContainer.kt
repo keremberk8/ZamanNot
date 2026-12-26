@@ -100,6 +100,22 @@ class AppContainer(private val context: Context) {
         isNetworkAvailable = isNetworkAvailable,
         onAfterSync = {
             com.zamannot.app.widget.WidgetUpdater.refreshAll(context)
+        },
+        onScheduleAlarm = { task, leadMinutes ->
+            AlarmScheduler.createAndScheduleNotionAlarm(
+                context = context,
+                alarmDao = alarmDao,
+                notionTaskDao = notionTaskDao,
+                task = task,
+                leadMinutes = leadMinutes
+            )
+        },
+        onCancelAlarm = { pageId ->
+            alarmDao.getBySource(AlarmScheduler.SOURCE_NOTION, pageId)?.let { existing ->
+                AlarmScheduler.cancelAlarm(context, existing.id)
+                alarmDao.deleteById(existing.id)
+            }
+            notionTaskDao.markAlarmSet(pageId, false)
         }
     )
 

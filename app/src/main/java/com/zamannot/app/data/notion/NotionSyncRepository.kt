@@ -7,6 +7,7 @@ import com.zamannot.app.data.prefs.AppSettings
 import com.zamannot.app.domain.GeminiRestClient
 import com.zamannot.app.domain.NotionCandidateTask
 import com.zamannot.app.domain.NotionMatchResult
+import com.zamannot.app.domain.NotionPlanning
 import com.zamannot.app.domain.NotionRelevanceMatcher
 import com.zamannot.app.domain.TurkishTextUtils
 import com.zamannot.app.service.NotificationHelper
@@ -30,7 +31,9 @@ class NotionSyncRepository(
     private val geminiRestClient: GeminiRestClient,
     private val notificationHelper: NotificationHelper,
     private val isNetworkAvailable: () -> Boolean,
-    private val onAfterSync: () -> Unit = {}
+    private val onAfterSync: () -> Unit = {},
+    private val onScheduleAlarm: suspend (NotionTaskEntity, Int) -> Unit = { _, _ -> },
+    private val onCancelAlarm: suspend (String) -> Unit = {}
 ) {
     private val syncMutex = Mutex()
 
@@ -111,6 +114,8 @@ class NotionSyncRepository(
             var notifiedCount = 0
             for ((task, match) in matchedPairs) {
                 val existing = notionTaskDao.getById(task.pageId)
+                // Someone can hand me a task that was already announced as somebody else's
+                val newlyMine = existing != null && match.matchType == "ASSIGNED" && existing.matchType != "ASSIGNED"
                 val dueChanged = existing != null && existing.dueTimeMillis != task.dueTimeMillis
 
                 if (isBaseline) {
@@ -140,7 +145,7 @@ class NotionSyncRepository(
                             deadlineReminderSent = existing?.deadlineReminderSent ?: false
                         )
                     )
-                } else if (existing == null || !existing.isNotified) {
+                } else if (existing == null || !existing.isNotified || newlyMine) {
                     val entity = NotionTaskEntity(
                         pageId = task.pageId,
                         databaseId = task.databaseId,
@@ -191,6 +196,7 @@ class NotionSyncRepository(
                         )
                     )
                 }
+                updateAlarm(task, existing, settings, now)
             }
 
             // Evaluate upcoming uncompleted Notion task deadlines within user's reminder window
@@ -238,6 +244,31 @@ class NotionSyncRepository(
                 isBaselineSync = false,
                 message = err
             )
+        }
+    }
+
+    /** Meetings get an alarm by themselves; it moves with the date and leaves with the task. */
+    private suspend fun updateAlarm(
+        task: NotionCandidateTask,
+        previous: NotionTaskEntity?,
+        settings: AppSettings,
+        nowMillis: Long
+    ) {
+        val saved = notionTaskDao.getById(task.pageId) ?: return
+        val action = NotionPlanning.alarmAction(
+            isMeeting = NotionPlanning.isMeeting(saved.title, saved.tagsText, saved.databaseTitle),
+            isClosed = saved.isCompleted || NotionPlanning.isClosed(saved.statusText),
+            dueMillis = saved.dueTimeMillis,
+            previousDueMillis = previous?.dueTimeMillis,
+            isNew = previous == null,
+            hasAlarm = saved.alarmSet,
+            autoEnabled = settings.autoReminderEnabled,
+            nowMillis = nowMillis
+        )
+        when (action) {
+            NotionPlanning.AlarmAction.SET -> onScheduleAlarm(saved, settings.defaultAlarmLeadMinutes)
+            NotionPlanning.AlarmAction.CANCEL -> onCancelAlarm(saved.pageId)
+            NotionPlanning.AlarmAction.KEEP -> Unit
         }
     }
 
