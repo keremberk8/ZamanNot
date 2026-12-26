@@ -81,6 +81,8 @@ import com.zamannot.app.domain.NotionUserInfo
 import com.zamannot.app.service.BridgeStatusReport
 import com.zamannot.app.ui.theme.ZamanNotThemeTokens
 import com.zamannot.app.ui.theme.tabular
+import androidx.compose.ui.text.style.TextAlign
+import com.zamannot.app.BuildConfig
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -1137,7 +1139,16 @@ fun SettingsScreen(
             }
         }
 
-        item { Spacer(Modifier.height(20.dp)) }
+        // Shows which build is installed
+        item {
+            Text(
+                text = "Zaman Note ${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+            )
+        }
     }
 
     if (showAddChatDialog) {

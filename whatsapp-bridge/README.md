@@ -7,13 +7,18 @@ Android'de WhatsApp'ın **arşivdeki** ve **bildirimleri susturulmuş** sohbetle
 - **8 haneli kodla eşleşir:** QR okutmaya bile gerek kalmadan telefon numaranla bağlanır.
 
 ## Seçenek 1: Doğrudan Android Telefonda (Termux ile — Bilgisayar Gerekmez)
-1. **Termux** kur (F-Droid'den) ve çalıştır:
+1. **Termux** kur (F-Droid'den; Play Store sürümü eski). Komutları **tek tek** çalıştır, soru sorarsa yanıtla:
    ```bash
-   pkg update && pkg install nodejs git -y
+   pkg update
+   pkg install nodejs git -y
+   node -v
+   cd ~
    git clone https://github.com/keremberk8/ZamanNot.git
-   cd ZamanNot/whatsapp-bridge && npm install
+   cd ~/ZamanNot/whatsapp-bridge
+   npm install --ignore-scripts
    node server.js
    ```
+   `node -v` 20 veya üstü olmalı. Depoyu telefonun ortak depolamasına (`/sdcard`) klonlama.
 2. Ekranda yazan `BRIDGE_TOKEN` değerini kopyala.
 3. ZamanNot **Ayarlar → WhatsApp Takibi → Arşivli & Sessiz Sohbetler** bölümüne:
    - URL: `http://127.0.0.1:8787`
