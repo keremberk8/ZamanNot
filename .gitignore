@@ -18,3 +18,9 @@ keystore.properties
 whatsapp-bridge/node_modules/
 whatsapp-bridge/data/
 whatsapp-bridge/.env
+
+# Signing key material must never reach this public repository
+*.keystore
+SIFRE.txt
+*imza-anahtari*
+imza/
