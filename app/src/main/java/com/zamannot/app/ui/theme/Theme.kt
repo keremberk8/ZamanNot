@@ -2,7 +2,9 @@ package com.zamannot.app.ui.theme
 
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.dynamicDarkColorScheme
@@ -17,25 +19,26 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// Core brand & semantic colors (WCAG AA/AAA verified on light and dark surfaces)
-val IndigoPrimary = Color(0xFF2E3A8C)
-val IndigoContainerLight = Color(0xFFE8ECFF)
+// One blue accent; amber only for "not sure yet", red only for cancellations and errors
+val IndigoPrimary = Color(0xFF3451D1)
+val IndigoContainerLight = Color(0xFFE7EBFB)
 val IndigoLight = IndigoContainerLight
-val IndigoOnContainerLight = Color(0xFF192059)
+val IndigoOnContainerLight = Color(0xFF17235C)
 
 val EmeraldConfirmed = Color(0xFF047857)
 val EmeraldContainerLight = Color(0xFFD1FAE5)
 val EmeraldContainerDark = Color(0xFF064E3B)
 
-val AmberDiscussing = Color(0xFFB45309)
-val AmberContainerLight = Color(0xFFFEF3C7)
-val AmberContainerDark = Color(0xFF5C2D0C)
+val AmberDiscussing = Color(0xFF8F5300)
+val AmberContainerLight = Color(0xFFFBEFD8)
+val AmberContainerDark = Color(0xFF4A3000)
 
-val CoralAlert = Color(0xFFBE123C)
-val CoralContainerLight = Color(0xFFFFE4E6)
-val CoralContainerDark = Color(0xFF6D1029)
+val CoralAlert = Color(0xFFB3261E)
+val CoralContainerLight = Color(0xFFFCE4E2)
+val CoralContainerDark = Color(0xFF5F1612)
 
 @Immutable
 data class ZamanNotExtendedColors(
@@ -56,37 +59,37 @@ data class ZamanNotExtendedColors(
 )
 
 private val LightExtendedColors = ZamanNotExtendedColors(
-    meetingAccent = Color(0xFF047857),
-    meetingContainer = Color(0xFFD1FAE5),
-    onMeetingContainer = Color(0xFF064E3B),
-    notionAccent = Color(0xFF2E3A8C),
-    notionContainer = Color(0xFFE8ECFF),
-    onNotionContainer = Color(0xFF192059),
-    personalAccent = Color(0xFFB45309),
-    personalContainer = Color(0xFFFEF3C7),
-    onPersonalContainer = Color(0xFF78350F),
-    subtleBorder = Color(0xFFE2E8F0),
-    surfaceInset = Color(0xFFF1F3F7),
-    urgentAccent = Color(0xFFBE123C),
-    urgentContainer = Color(0xFFFFE4E6),
-    onUrgentContainer = Color(0xFF881337)
+    meetingAccent = IndigoPrimary,
+    meetingContainer = IndigoContainerLight,
+    onMeetingContainer = IndigoOnContainerLight,
+    notionAccent = Color(0xFF4A5064),
+    notionContainer = Color(0xFFECEEF2),
+    onNotionContainer = Color(0xFF1D2030),
+    personalAccent = AmberDiscussing,
+    personalContainer = AmberContainerLight,
+    onPersonalContainer = Color(0xFF5C3600),
+    subtleBorder = Color(0xFFE8EAEF),
+    surfaceInset = Color(0xFFF0F1F5),
+    urgentAccent = CoralAlert,
+    urgentContainer = CoralContainerLight,
+    onUrgentContainer = Color(0xFF7A1A14)
 )
 
 private val DarkExtendedColors = ZamanNotExtendedColors(
-    meetingAccent = Color(0xFF34D399),
-    meetingContainer = Color(0xFF064E3B),
-    onMeetingContainer = Color(0xFFA7F3D0),
-    notionAccent = Color(0xFF93A8FF),
-    notionContainer = Color(0xFF222F6E),
-    onNotionContainer = Color(0xFFE0E7FF),
-    personalAccent = Color(0xFFFBBF24),
-    personalContainer = Color(0xFF5C2D0C),
-    onPersonalContainer = Color(0xFFFEF3C7),
-    subtleBorder = Color(0xFF27344F),
-    surfaceInset = Color(0xFF1B2640),
-    urgentAccent = Color(0xFFFB7185),
-    urgentContainer = Color(0xFF6D1029),
-    onUrgentContainer = Color(0xFFFFE4E6)
+    meetingAccent = Color(0xFFA5B4FF),
+    meetingContainer = Color(0xFF252C55),
+    onMeetingContainer = Color(0xFFDEE3FF),
+    notionAccent = Color(0xFFBFC4D6),
+    notionContainer = Color(0xFF272A33),
+    onNotionContainer = Color(0xFFE6E8F0),
+    personalAccent = Color(0xFFF2B94B),
+    personalContainer = AmberContainerDark,
+    onPersonalContainer = Color(0xFFFCEBC8),
+    subtleBorder = Color(0xFF282B33),
+    surfaceInset = Color(0xFF22252D),
+    urgentAccent = Color(0xFFFF9C92),
+    urgentContainer = CoralContainerDark,
+    onUrgentContainer = Color(0xFFFFE4E1)
 )
 
 val LocalZamanNotColors = staticCompositionLocalOf { LightExtendedColors }
@@ -101,63 +104,71 @@ private val LightColorScheme = lightColorScheme(
     onPrimary = Color.White,
     primaryContainer = IndigoContainerLight,
     onPrimaryContainer = IndigoOnContainerLight,
-    secondary = EmeraldConfirmed,
+    secondary = IndigoPrimary,
     onSecondary = Color.White,
-    secondaryContainer = EmeraldContainerLight,
-    onSecondaryContainer = Color(0xFF064E3B),
+    secondaryContainer = IndigoContainerLight,
+    onSecondaryContainer = IndigoOnContainerLight,
     tertiary = AmberDiscussing,
     onTertiary = Color.White,
     tertiaryContainer = AmberContainerLight,
-    onTertiaryContainer = Color(0xFF78350F),
-    background = Color(0xFFF7F8FA),
-    onBackground = Color(0xFF0F172A),
+    onTertiaryContainer = Color(0xFF5C3600),
+    background = Color(0xFFF5F6F8),
+    onBackground = Color(0xFF15171C),
     surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF0F172A),
-    surfaceVariant = Color(0xFFEEF1F6),
-    onSurfaceVariant = Color(0xFF475569),
+    onSurface = Color(0xFF15171C),
+    surfaceVariant = Color(0xFFECEEF2),
+    onSurfaceVariant = Color(0xFF565C6B),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF1F3F7),
-    surfaceContainer = Color(0xFFECEFF4),
-    surfaceContainerHigh = Color(0xFFE4E8F0),
-    surfaceContainerHighest = Color(0xFFDCE1EC),
-    outline = Color(0xFFCBD5E1),
-    outlineVariant = Color(0xFFE2E8F0),
+    surfaceContainerLow = Color(0xFFFAFAFC),
+    surfaceContainer = Color(0xFFF0F1F5),
+    surfaceContainerHigh = Color(0xFFFFFFFF),
+    surfaceContainerHighest = Color(0xFFE6E8EE),
+    outline = Color(0xFF8A90A0),
+    outlineVariant = Color(0xFFE2E4EA),
     error = CoralAlert,
     onError = Color.White,
     errorContainer = CoralContainerLight,
-    onErrorContainer = Color(0xFF881337)
+    onErrorContainer = Color(0xFF7A1A14)
 )
 
 private val DarkColorScheme = darkColorScheme(
-    primary = Color(0xFF93A8FF),
-    onPrimary = Color(0xFF101A4B),
-    primaryContainer = Color(0xFF222F6E),
-    onPrimaryContainer = Color(0xFFE0E7FF),
-    secondary = Color(0xFF34D399),
-    onSecondary = Color(0xFF022C22),
-    secondaryContainer = EmeraldContainerDark,
-    onSecondaryContainer = Color(0xFFA7F3D0),
-    tertiary = Color(0xFFFBBF24),
-    onTertiary = Color(0xFF451A03),
+    primary = Color(0xFFA5B4FF),
+    onPrimary = Color(0xFF131C4D),
+    primaryContainer = Color(0xFF252C55),
+    onPrimaryContainer = Color(0xFFDEE3FF),
+    secondary = Color(0xFFA5B4FF),
+    onSecondary = Color(0xFF131C4D),
+    secondaryContainer = Color(0xFF252C55),
+    onSecondaryContainer = Color(0xFFDEE3FF),
+    tertiary = Color(0xFFF2B94B),
+    onTertiary = Color(0xFF3F2700),
     tertiaryContainer = AmberContainerDark,
-    onTertiaryContainer = Color(0xFFFEF3C7),
-    background = Color(0xFF0B1120),
-    onBackground = Color(0xFFF1F5F9),
-    surface = Color(0xFF131C31),
-    onSurface = Color(0xFFF1F5F9),
-    surfaceVariant = Color(0xFF1D2942),
-    onSurfaceVariant = Color(0xFF94A3B8),
-    surfaceContainerLowest = Color(0xFF0E1629),
-    surfaceContainerLow = Color(0xFF17223B),
-    surfaceContainer = Color(0xFF1B2640),
-    surfaceContainerHigh = Color(0xFF222F4D),
-    surfaceContainerHighest = Color(0xFF2A395B),
-    outline = Color(0xFF3D4E70),
-    outlineVariant = Color(0xFF27344F),
-    error = Color(0xFFFB7185),
-    onError = Color(0xFF4C0519),
+    onTertiaryContainer = Color(0xFFFCEBC8),
+    background = Color(0xFF0F1013),
+    onBackground = Color(0xFFECEDF2),
+    surface = Color(0xFF191B20),
+    onSurface = Color(0xFFECEDF2),
+    surfaceVariant = Color(0xFF262930),
+    onSurfaceVariant = Color(0xFFA2A7B5),
+    surfaceContainerLowest = Color(0xFF0F1013),
+    surfaceContainerLow = Color(0xFF16181C),
+    surfaceContainer = Color(0xFF1D2026),
+    surfaceContainerHigh = Color(0xFF23262E),
+    surfaceContainerHighest = Color(0xFF2C303A),
+    outline = Color(0xFF6B7180),
+    outlineVariant = Color(0xFF2E313A),
+    error = Color(0xFFFF9C92),
+    onError = Color(0xFF5F1612),
     errorContainer = CoralContainerDark,
-    onErrorContainer = Color(0xFFFFE4E6)
+    onErrorContainer = Color(0xFFFFE4E1)
+)
+
+private val ZamanNotShapes = Shapes(
+    extraSmall = RoundedCornerShape(8.dp),
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(20.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(28.dp)
 )
 
 private val ZamanNotTypography = Typography(
@@ -258,6 +269,7 @@ fun ZamanNotTheme(
         MaterialTheme(
             colorScheme = colorScheme,
             typography = ZamanNotTypography,
+            shapes = ZamanNotShapes,
             content = content
         )
     }

@@ -41,7 +41,7 @@ class AlarmRingingService : Service() {
     private var audioFocusRequest: AudioFocusRequest? = null
 
     private var currentAlarmId: Long = -1L
-    private var currentTitle: String = "ZamanNot Alarmı"
+    private var currentTitle: String = "Zaman Note Alarmı"
     private var currentSubtitle: String = ""
     private var currentVibrate: Boolean = true
     private var currentSnoozeMinutes: Int = 10
@@ -139,7 +139,7 @@ class AlarmRingingService : Service() {
             else -> {
                 val alarmId = intent?.getLongExtra(EXTRA_ALARM_ID, -1L) ?: -1L
                 val title = intent?.getStringExtra(EXTRA_TITLE)?.takeIf { it.isNotBlank() }
-                    ?: "ZamanNot Alarmı"
+                    ?: "Zaman Note Alarmı"
                 val subtitle = intent?.getStringExtra(EXTRA_SUBTITLE).orEmpty()
                 val vibrate = intent?.getBooleanExtra(EXTRA_VIBRATE, true) ?: true
                 val snoozeMinutes = (intent?.getIntExtra(EXTRA_SNOOZE_MINUTES, 10) ?: 10)

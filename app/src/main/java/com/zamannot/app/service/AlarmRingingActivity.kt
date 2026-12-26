@@ -70,7 +70,7 @@ import java.util.Locale
 
 private data class RingingAlarmUiState(
     val alarmId: Long = -1L,
-    val title: String = "ZamanNot Alarmı",
+    val title: String = "Zaman Note Alarmı",
     val subtitle: String = "",
     val vibrate: Boolean = true,
     val snoozeMinutes: Int = 10,
@@ -163,7 +163,7 @@ class AlarmRingingActivity : ComponentActivity() {
         return RingingAlarmUiState(
             alarmId = intent?.getLongExtra(AlarmRingingService.EXTRA_ALARM_ID, -1L) ?: -1L,
             title = intent?.getStringExtra(AlarmRingingService.EXTRA_TITLE)
-                ?.takeIf { it.isNotBlank() } ?: "ZamanNot Alarmı",
+                ?.takeIf { it.isNotBlank() } ?: "Zaman Note Alarmı",
             subtitle = intent?.getStringExtra(AlarmRingingService.EXTRA_SUBTITLE).orEmpty(),
             vibrate = intent?.getBooleanExtra(AlarmRingingService.EXTRA_VIBRATE, true) ?: true,
             snoozeMinutes = (intent?.getIntExtra(AlarmRingingService.EXTRA_SNOOZE_MINUTES, 10) ?: 10)
@@ -265,7 +265,7 @@ private fun AlarmRingingScreen(
     val sourceBadgeLabel = when (state.sourceType.uppercase(Locale.ROOT)) {
         "MEETING" -> "WhatsApp Toplantı Alarmı"
         "NOTION" -> "Notion Görev Alarmı"
-        else -> "ZamanNot Alarmı"
+        else -> "Zaman Note Alarmı"
     }
     val sourceBadgeColor = when (state.sourceType.uppercase(Locale.ROOT)) {
         "MEETING" -> Color(0xFF10B981)

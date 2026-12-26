@@ -1133,7 +1133,7 @@ private fun AddCalendarEventDialog(
                     Column(modifier = Modifier.weight(1f)) {
                         Text("Bu etkinlik için alarm kur", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
                         Text(
-                            text = "ZamanNot'un kendi alarmı zamanı gelince çalar.",
+                            text = "Zaman Note'un kendi alarmı zamanı gelince çalar.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

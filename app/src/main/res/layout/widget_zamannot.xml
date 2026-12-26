@@ -18,8 +18,8 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="ZamanNot"
-            android:textColor="#C7D2FE"
+            android:text="Zaman Note"
+            android:textColor="#A5B4FF"
             android:textSize="13sp"
             android:textStyle="bold" />
 
@@ -46,8 +46,8 @@
             android:id="@+id/widget_meeting_label"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="SIRADAKİ TOPLANTI"
-            android:textColor="#34D399"
+            android:text="SIRADAKİ PLAN"
+            android:textColor="#A5B4FF"
             android:textSize="10sp"
             android:textStyle="bold" />
 
@@ -58,7 +58,7 @@
             android:layout_marginTop="2dp"
             android:ellipsize="end"
             android:maxLines="2"
-            android:text="Yaklaşan toplantı yok"
+            android:text="Yaklaşan plan yok"
             android:textColor="#F8FAFC"
             android:textSize="13sp"
             android:textStyle="bold" />

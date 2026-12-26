@@ -319,7 +319,7 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "Sessiz ve arşivli sohbet ipucu: Sunucusuz kullanım için WhatsApp'ta Özel Bildirimler → Ton: Yok, Titreşim: Kapalı, Açılır pencere: Kapalı yapabilir veya arşivli sohbeti Paylaş / Sohbeti Dışa Aktar → ZamanNot ile son 48 saati taratabilirsin.",
+                        text = "Sessiz ve arşivli sohbet ipucu: Sunucusuz kullanım için WhatsApp'ta Özel Bildirimler → Ton: Yok, Titreşim: Kapalı, Açılır pencere: Kapalı yapabilir veya arşivli sohbeti Paylaş / Sohbeti Dışa Aktar → Zaman Note ile son 48 saati taratabilirsin.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(12.dp)

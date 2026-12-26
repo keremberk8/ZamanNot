@@ -118,7 +118,7 @@ class AlarmActionReceiver : BroadcastReceiver() {
                 try {
                     val alarmId = intent.getLongExtra(AlarmScheduler.EXTRA_ALARM_ID, -1L)
                     val title = intent.getStringExtra(AlarmScheduler.EXTRA_ALARM_TITLE)
-                        ?.takeIf { it.isNotBlank() } ?: "ZamanNot Alarmı"
+                        ?.takeIf { it.isNotBlank() } ?: "Zaman Note Alarmı"
                     val subtitle = intent.getStringExtra(AlarmScheduler.EXTRA_ALARM_SUBTITLE).orEmpty()
                     val vibrate = intent.getBooleanExtra(AlarmScheduler.EXTRA_ALARM_VIBRATE, true)
                     val snoozeMinutes = intent.getIntExtra(AlarmScheduler.EXTRA_ALARM_SNOOZE_MINUTES, 10)

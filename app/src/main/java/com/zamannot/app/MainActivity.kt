@@ -22,7 +22,6 @@ import androidx.compose.material.icons.filled.Today
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -53,7 +52,6 @@ import com.zamannot.app.ui.MeetingsScreen
 import com.zamannot.app.ui.NotionScreen
 import com.zamannot.app.ui.SettingsScreen
 import com.zamannot.app.ui.theme.ZamanNotTheme
-import com.zamannot.app.ui.theme.ZamanNotThemeTokens
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -114,7 +112,6 @@ private fun ZamanNotAppScaffold(
     externalTabRequest: Int,
     onConsumeTabRequest: () -> Unit
 ) {
-    val extended = ZamanNotThemeTokens.colors
     val settings by viewModel.settings.collectAsState()
     val meetings by viewModel.meetings.collectAsState()
     val notionTasks by viewModel.notionTasks.collectAsState()
@@ -165,50 +162,40 @@ private fun ZamanNotAppScaffold(
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            Column {
                 TopAppBar(
                     title = {
-                        when (selectedTab) {
-                            NotificationHelper.TAB_MEETINGS -> Column {
+                        if (selectedTab == NotificationHelper.TAB_MEETINGS) {
+                            Column {
                                 Text(
-                                    text = "ZamanNot",
-                                    style = MaterialTheme.typography.titleLarge,
+                                    text = todayFormatted,
+                                    style = MaterialTheme.typography.headlineSmall,
                                     fontWeight = FontWeight.Bold
                                 )
                                 Text(
-                                    text = todayFormatted,
+                                    text = "Zaman Note",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            NotificationHelper.TAB_CALENDAR -> Text(
-                                text = "Takvim",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                            NotificationHelper.TAB_NOTION -> Text(
-                                text = "Notion",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                            else -> Text(
-                                text = "Ayarlar",
-                                style = MaterialTheme.typography.titleLarge,
+                        } else {
+                            Text(
+                                text = when (selectedTab) {
+                                    NotificationHelper.TAB_CALENDAR -> "Takvim"
+                                    NotificationHelper.TAB_NOTION -> "Notion"
+                                    else -> "Ayarlar"
+                                },
+                                style = MaterialTheme.typography.headlineSmall,
                                 fontWeight = FontWeight.Bold
                             )
                         }
                     },
                     colors = TopAppBarDefaults.topAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface
+                        containerColor = MaterialTheme.colorScheme.background
                     )
                 )
-                HorizontalDivider(color = extended.subtleBorder)
-            }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            Column {
-                HorizontalDivider(color = extended.subtleBorder)
                 NavigationBar(
                     containerColor = MaterialTheme.colorScheme.surface,
                     tonalElevation = 0.dp
@@ -251,7 +238,6 @@ private fun ZamanNotAppScaffold(
                         label = { Text("Ayarlar") }
                     )
                 }
-            }
         }
     ) { innerPadding ->
         Box(
@@ -277,8 +263,7 @@ private fun ZamanNotAppScaffold(
                     onToggleAlarm = viewModel::toggleAlarm,
                     onDeleteAlarm = viewModel::deleteAlarm,
                     onSetNotionTaskAlarm = viewModel::setNotionTaskAlarm,
-                    onOpenSettingsTab = { selectedTab = NotificationHelper.TAB_SETTINGS },
-                    onOpenCalendarTab = { selectedTab = NotificationHelper.TAB_CALENDAR }
+                    onOpenSettingsTab = { selectedTab = NotificationHelper.TAB_SETTINGS }
                 )
 
                 NotificationHelper.TAB_CALENDAR -> CalendarScreen(

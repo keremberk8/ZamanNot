@@ -109,7 +109,7 @@ object AlarmScheduler {
                 AlarmScheduleResult(
                     success = true,
                     alarmTimeMillis = alarm.triggerTimeMillis,
-                    methodDescription = "$formattedDt için ZamanNot alarmı kuruldu.",
+                    methodDescription = "$formattedDt için Zaman Note alarmı kuruldu.",
                     alarmId = alarm.id
                 )
             } else {
@@ -335,7 +335,7 @@ object AlarmScheduler {
             return AlarmScheduleResult(false, 0L, "Geçmiş zamana alarm kurulamaz.")
         }
 
-        val cleanTitle = title.trim().ifBlank { "ZamanNot Alarmı" }
+        val cleanTitle = title.trim().ifBlank { "Zaman Note Alarmı" }
         val entity = AlarmEntity(
             title = cleanTitle,
             subtitle = subtitle.trim(),

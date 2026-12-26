@@ -4,20 +4,18 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Alarm clock outer ring -->
+    <!-- Note page with a folded corner -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M54,28c-14.36,0 -26,11.64 -26,26s11.64,26 26,26 26,-11.64 26,-26 -11.64,-26 -26,-26zM54,74c-11.05,0 -20,-8.95 -20,-20s8.95,-20 20,-20 20,8.95 20,20 -8.95,20 -20,20z" />
-    <!-- Top alarm bells -->
+        android:pathData="M38,30h24l16,16v26a6,6 0,0 1,-6 6H38a6,6 0,0 1,-6 -6V36a6,6 0,0 1,6 -6z" />
     <path
-        android:fillColor="#10B981"
-        android:pathData="M34,25l-6,6 4.2,4.2 6,-6zM74,25l6,6 -4.2,4.2 -6,-6z" />
-    <!-- Clock hands forming check/focus mark -->
+        android:fillColor="#C3CCF5"
+        android:pathData="M62,30l16,16H66a4,4 0,0 1,-4 -4z" />
+    <!-- Clock hands -->
     <path
-        android:fillColor="#10B981"
-        android:pathData="M51,41h6v14l-9,9 -4.2,-4.2 7.2,-7.2z" />
-    <!-- Small note dot badge -->
-    <path
-        android:fillColor="#F59E0B"
-        android:pathData="M71,69m-7,0a7,7 0,1 1,14 0a7,7 0,1 1,-14 0" />
+        android:pathData="M52,46v14h11"
+        android:strokeColor="#3451D1"
+        android:strokeWidth="5"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round" />
 </vector>

@@ -1,4 +1,4 @@
-# ZamanNot (Android)
+# Zaman Note (Android)
 
 ZamanNot, **çevrimdışı öncelikli WhatsApp toplantı/etkinlik takibi (normal, sessiz ve arşivli sohbetler)**, **uygulama içi gerçek alarm ve takvim**, ve **Notion görev + bitiş tarihi hatırlatıcıları** için geliştirilmiş yerli bir Android uygulamasıdır (Kotlin + Jetpack Compose + Material 3).
 
@@ -8,6 +8,8 @@ ZamanNot, **çevrimdışı öncelikli WhatsApp toplantı/etkinlik takibi (normal
 - **Sürüm Sayfası:** [GitHub Release v2.1.0](https://github.com/keremberk8/ZamanNot/releases/tag/v2.1.0)
 
 ## v3.0.0: Uygulamanın asıl işi
+
+Uygulamanın yeni adı **Zaman Note**; paket kimliği aynı kaldı. Ana ekran sade bir ajanda görünümünde: solda saat, ortada plan, sağda alarm.
 
 **WhatsApp'ta planı yakala → göster → zamanında hatırlat.**
 
