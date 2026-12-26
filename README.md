@@ -2,13 +2,13 @@
 
 ZamanNot, **çevrimdışı öncelikli WhatsApp toplantı/etkinlik takibi (normal, sessiz ve arşivli sohbetler)**, **uygulama içi gerçek alarm ve takvim**, ve **Notion görev + bitiş tarihi hatırlatıcıları** için geliştirilmiş yerli bir Android uygulamasıdır (Kotlin + Jetpack Compose + Material 3).
 
-## İndir: Zaman Note 3.0.0
+## İndir: Zaman Note 3.0.1
 
-**[ZamanNote-v3.0.0.apk indir](https://raw.githubusercontent.com/keremberk8/ZamanNot/main/indir/ZamanNote-v3.0.0.apk)** (imzalı, 2.1 MB; gerçek telefonda henüz denenmedi)
+**[ZamanNote-v3.0.1.apk indir](https://raw.githubusercontent.com/keremberk8/ZamanNot/main/indir/ZamanNote-v3.0.1.apk)** (imzalı, 2.1 MB; gerçek telefonda henüz denenmedi)
 
 - **2.x yüklüyse önce kaldır:** imza anahtarı değişti. Kaldırınca uygulamadaki kayıtlar ve ayarlar silinir.
 - **Sessiz ve arşivli sohbetler** bildirim üretmediği için `whatsapp-bridge/README.md` içindeki köprü gerekir. Köprü resmi olmayan bir WhatsApp istemcisi kullanır; numaranın kısıtlanma riski vardır.
-- SHA-256: `7b2ed5b09b0d4aae5c7c5517376e831f12cb2a47f4892ac1a2fd25b19f898d8d`
+- SHA-256: `01963728cb15a94f4362a7fd05e58433e359e3a42eea041b11f3fa4b1810e1d8`
 
 ## v3.0.0: Uygulamanın asıl işi
 
@@ -71,7 +71,7 @@ Uygulamanın yeni adı **Zaman Note**; paket kimliği aynı kaldı. Ana ekran sa
 
 ## Telefonda Kurulum Adımları (Engel Çıkarsa)
 
-1. **Bilinmeyen Kaynaklar:** İnen `ZamanNote-v3.0.0.apk` dosyasına dokun → uyarı çıkarsa **Ayarlar → Bu kaynaktan izin ver** seçeneğini aç.
+1. **Bilinmeyen Kaynaklar:** İnen `ZamanNote-v3.0.1.apk` dosyasına dokun → uyarı çıkarsa **Ayarlar → Bu kaynaktan izin ver** seçeneğini aç.
 2. **Google Play Protect uyarısı çıkarsa:** **`Diğer ayrıntılar` → `Yine de yükle`** seçeneğine dokun.
 3. **Samsung (One UI 6+) ise:** `Ayarlar → Güvenlik ve Gizlilik → Otomatik Engelleyici` açıksa geçici olarak kapat, kurulum sonrası tekrar açabilirsin.
 4. **Bildirim Erişimi kilitli (gri) görünürse (Android 13/14/15 Kısıtlanmış Ayarlar):**

@@ -1,4 +1,4 @@
-## Zaman Note 3.0.0
+## Zaman Note 3.0.1
 
 > Gerçek telefonda henüz denenmedi.
 
@@ -11,7 +11,7 @@
 
 ### Kurulum
 **2.x yüklüyse önce kaldırman gerekir** (imza anahtarı değişti). Kaldırınca uygulamadaki kayıtlar, ayarlar ve Notion bağlantısı silinir.
-`ZamanNote-v3.0.0.apk` dosyasını indirip aç, uygulamada bildirim erişimini ver.
+`ZamanNote-v3.0.1.apk` dosyasını indirip aç, uygulamada bildirim erişimini ver.
 
 ### Sessiz ve arşivli sohbetler
 WhatsApp bu sohbetler için bildirim üretmediğinden telefonun bildirimlerinden okunamaz. Aşağıdaki salt-okunur köprü gerekir (Termux, F-Droid):
@@ -19,11 +19,11 @@ WhatsApp bu sohbetler için bildirim üretmediğinden telefonun bildirimlerinden
 ```bash
 pkg update && pkg install nodejs git -y
 git clone --depth 1 https://github.com/keremberk8/ZamanNot.git
-cd ZamanNot/whatsapp-bridge && npm install && node server.js
+cd ZamanNot/whatsapp-bridge && npm install --ignore-scripts && node server.js
 ```
 Uygulamada Ayarlar → WhatsApp Takibi → Arşivli & Sessiz Sohbetler: URL `http://127.0.0.1:8787`, ekrandaki token, sonra 8 haneli kodla eşleştir.
 Termux açık kalmalı (pil kısıtlamasını kapat).
 
 **Risk:** Köprü, WhatsApp'ın resmi olmayan bir istemci kütüphanesini (Baileys) kullanır. WhatsApp bunu kurallarına aykırı sayıp numarayı kısıtlayabilir veya kapatabilir. Köprü mesaj göndermez, yine de risk sıfır değildir.
 
-SHA-256: `7b2ed5b09b0d4aae5c7c5517376e831f12cb2a47f4892ac1a2fd25b19f898d8d`
+SHA-256: `01963728cb15a94f4362a7fd05e58433e359e3a42eea041b11f3fa4b1810e1d8`
