@@ -1167,6 +1167,45 @@ class OfflineTurkishMeetingAnalyzer(
         return null
     }
 
+    /**
+     * "2 gün sonra sınav var, yarın 3'te toplanalım" names two days: the one written next to the clock time,
+     * or to the meeting word when there is no time, is the plan's. Null keeps the counted day.
+     */
+    private fun plainDayNearerThePlan(folded: String, counted: List<IntRange>, today: LocalDate): DateRef? {
+        val plain = plainDayRegex.find(folded) ?: return null
+        val rest = StringBuilder(folded)
+        counted.forEach { range -> for (i in range) rest.setCharAt(i, ' ') }
+        val anchor = foldedClockRegex.find(rest)?.range
+            ?: meetingKeywords.map { TurkishTextUtils.asciiFoldTr(it) }
+                .map { it to folded.indexOf(it) }
+                .filter { it.second >= 0 }
+                .minByOrNull { it.second }
+                ?.let { (word, at) -> at until at + word.length }
+            ?: return null
+
+        fun distance(range: IntRange) = maxOf(anchor.first - range.last, range.first - anchor.last, 0)
+        val countedDistance = counted.minOfOrNull { distance(it) } ?: return null
+        if (distance(plain.range) > countedDistance) return null
+        if (distance(plain.range) == countedDistance && plain.range.first > anchor.first) return null
+        return DateRef(if (plain.groupValues[1] == "yarin") today.plusDays(1) else today)
+    }
+
+    private val plainDayRegex = Regex("""(?<![a-z])(yarin|bugun)(?:ki)?(?![a-z])(?!\s+degil)""")
+    private val foldedClockRegex = Regex(
+        """saat\s*\d{1,2}|\d{1,2}[:.]\d\d|\d{1,2}\s*['’]?\s*(?:de|da|te|ta|ye|ya|e|a)(?![a-z0-9])"""
+    )
+
+    /** True when a day that was counted out ("2 ay sonra 22'de") disagrees with what [other] answered. */
+    fun countedDayDiffers(message: AnalyzerMessage, own: MeetingAnalysisResult, other: MeetingAnalysisResult): Boolean {
+        if (own.status != MeetingStatus.CONFIRMED || other.status != MeetingStatus.CONFIRMED) return false
+        val ownMillis = own.confirmedTimeMillis ?: return false
+        val otherMillis = other.confirmedTimeMillis ?: return false
+        val sent = Instant.ofEpochMilli(message.timestampMillis).atZone(zoneId).toLocalDate()
+        if (RelativeDates.find(prepareText(message.text), sent).offsetDate == null) return false
+        fun day(millis: Long) = Instant.ofEpochMilli(millis).atZone(zoneId).toLocalDate()
+        return day(ownMillis) != day(otherMillis)
+    }
+
     private fun parseDate(lowerText: String, today: LocalDate): DateRef? {
         val full = TurkishTextUtils.asciiFoldTr(lowerText)
         fun has(pattern: String, text: String = full) = Regex("(?<![a-z])(?:$pattern)(?![a-z])").containsMatchIn(text)
@@ -1191,7 +1230,9 @@ class OfflineTurkishMeetingAnalyzer(
                 .firstOrNull { has(weekdayPattern(it.key), folded) }
                 ?.let { return DateRef(monday.plusDays((it.value.value - 1).toLong())) }
         }
-        relative.offsetDate?.let { return calendar ?: DateRef(yearAdjusted(it)) }
+        relative.offsetDate?.let {
+            return calendar ?: plainDayNearerThePlan(folded, relative.consumed, today) ?: DateRef(yearAdjusted(it))
+        }
         when {
             has("haftaya bugun", folded) -> return DateRef(today.plusDays(7))
             has("ertesi gun[a-z]*", folded) -> return DateRef(today.plusDays(1))

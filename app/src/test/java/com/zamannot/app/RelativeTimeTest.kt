@@ -190,6 +190,17 @@ class RelativeTimeTest {
     }
 
     @Test
+    fun `with two days in one message the one next to the meeting wins`() {
+        check(
+            "2 gün sonra sınav var yarın saat 3 te toplanalım" to "2026-12-27T15:00",
+            "yarın 3 te toplantı, 1 hafta sonra da sınav var" to "2026-12-27T15:00",
+            "3 gün sonra tatil var toplantı yarın" to "2026-12-27",
+            "bugün söyleyeyim 2 ay sonra 22 de toplantı var" to "2027-02-22",
+            "bugünden 3 gün sonra toplantı var" to "2026-12-29"
+        )
+    }
+
+    @Test
     fun `a clock time said later lands on the far away day`() {
         val planned = ActiveMeetingContext(
             id = 1, title = "Toplantı", status = MeetingStatus.CONFIRMED, candidateTimes = emptyList(),

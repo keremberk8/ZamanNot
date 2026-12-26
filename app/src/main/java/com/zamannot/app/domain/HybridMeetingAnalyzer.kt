@@ -28,10 +28,17 @@ class HybridMeetingAnalyzer(
                     nowMillis = nowMillis,
                     customKeywords = customKeywords
                 )
-                // The AI schema needs a clock time, so day-only plans always come from the offline engine
-                return aiResult ?: offlineAnalyzer.analyze(
+                val own = offlineAnalyzer.analyze(
                     groupDisplayName, messages, activeMeeting, nowMillis, customKeywords
-                )?.takeIf { it.isAllDay }
+                )
+                // The AI schema needs a clock time, so day-only plans always come from the offline engine
+                if (aiResult == null) return own?.takeIf { it.isAllDay }
+                // "2 ay sonra" is calendar arithmetic; a model that lands on another day is wrong
+                val latest = messages.lastOrNull()
+                if (own != null && latest != null && offlineAnalyzer.countedDayDiffers(latest, own, aiResult)) {
+                    return own
+                }
+                return aiResult
             } catch (_: Exception) {
                 // Seamless fallback to offline Turkish NLP engine
             }

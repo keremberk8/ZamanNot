@@ -31,6 +31,49 @@ class HybridMeetingAnalyzerTest {
     private val nowMillis = nowZdt.toInstant().toEpochMilli()
 
     @Test
+    fun `a counted day overrides an AI answer that lands elsewhere`() = runTest {
+        fun millis(day: Int, month: Int, year: Int) =
+            ZonedDateTime.of(year, month, day, 22, 0, 0, 0, zoneId).toInstant().toEpochMilli()
+
+        suspend fun answer(aiMillis: Long): MeetingAnalysisResult {
+            val ai = object : AiMeetingAnalyzer {
+                override suspend fun analyze(
+                    apiKey: String,
+                    model: String,
+                    groupDisplayName: String,
+                    messages: List<AnalyzerMessage>,
+                    activeMeeting: ActiveMeetingContext?,
+                    nowMillis: Long,
+                    customKeywords: Set<String>
+                ) = MeetingAnalysisResult(
+                    status = MeetingStatus.CONFIRMED,
+                    title = "AI Toplantısı",
+                    candidateTimes = emptyList(),
+                    confirmedTimeMillis = aiMillis,
+                    noteSummary = "AI özeti",
+                    sourceSender = "Kerem",
+                    sourceMessageText = messages.last().text,
+                    sourceMessageTimeMillis = nowMillis,
+                    discussionTrail = emptyList(),
+                    engine = AnalysisEngine.GEMINI_AI
+                )
+            }
+            return HybridMeetingAnalyzer({ true }, ai, OfflineTurkishMeetingAnalyzer(zoneId)).analyze(
+                aiEnabled = true,
+                geminiApiKey = "test-key",
+                geminiModel = "gemini-helium",
+                groupDisplayName = "Ekip",
+                messages = listOf(AnalyzerMessage(1, "Kerem", "2 ay sonra 22 de toplantı var", nowMillis)),
+                activeMeeting = null,
+                nowMillis = nowMillis
+            )!!
+        }
+
+        assertEquals(AnalysisEngine.OFFLINE_NLP, answer(millis(26, 12, 2026)).engine)
+        assertEquals(AnalysisEngine.GEMINI_AI, answer(millis(22, 2, 2027)).engine)
+    }
+
+    @Test
     fun `online with key uses Gemini AI analyzer and forwards customKeywords`() = runTest {
         var receivedKeywords: Set<String> = emptySet()
         val aiResult = MeetingAnalysisResult(
