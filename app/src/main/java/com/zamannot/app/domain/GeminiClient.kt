@@ -385,7 +385,7 @@ class GeminiMeetingAnalyzer(
             6. Mevcut toplantı iptal edildiyse status="CANCELLED" yap.
             7. source_message_index alanı, kararı/saati bildiren GERÇEK mesajın 0-tabanlı indeksidir.
             8. Toplantıyla veya etkinlik saatiyle ilgisi olmayan normal sohbetler -> status="NONE".
-            10. "yarın", "bugün", "cuma" gibi göreli ifadeleri, geçtiği MESAJIN kendi tarihine göre hesapla (şu anki zamana göre değil).
+            10. "yarın", "bugün", "cuma" gibi göreli ifadeleri, geçtiği MESAJIN kendi tarihine göre hesapla (şu anki zamana göre değil). "2 ay sonra 22'de" iki ay sonraki ayın 22'sidir. Saat söylenmediyse saat UYDURMA, status="NONE" döndür.
             11. "toplantı" kelimesi geçmese de gün ve saati belli ortak planları (maç, yemek, yolculuk, doktor, "yarın 8'de bizde") tespit et. Kişinin sadece kendi gününü anlatması ("5'te çıkıyorum") plan DEĞİLDİR.
             12. Sohbette birden çok plan olabilir; yalnızca SON mesajın ilgilendiği planı döndür. Son mesaj hiçbir planı değiştirmiyorsa status="NONE".
             $keywordLine

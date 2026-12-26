@@ -8,7 +8,7 @@ ZamanNot, **çevrimdışı öncelikli WhatsApp toplantı/etkinlik takibi (normal
 
 - **2.x yüklüyse önce kaldır:** imza anahtarı değişti. Kaldırınca uygulamadaki kayıtlar ve ayarlar silinir.
 - **Sessiz ve arşivli sohbetler** bildirim üretmediği için `whatsapp-bridge/README.md` içindeki köprü gerekir. Köprü resmi olmayan bir WhatsApp istemcisi kullanır; numaranın kısıtlanma riski vardır.
-- SHA-256: `016828989d8a7db4b449d87f950ce7a8b98bdaafc1631d8d03a21c502e8c78d8`
+- SHA-256: `eb5874a165983a72d41863df953feeece935422fa034542a78613cdb6312fa0d`
 
 ## v3.0.0: Uygulamanın asıl işi
 
@@ -22,6 +22,7 @@ Uygulamanın yeni adı **Zaman Note**; paket kimliği aynı kaldı. Ana ekran sa
 - **Alarm kendiliğinden kurulur.** Kesinleşen her plan için (varsayılan 15 dk önce). Saat değişirse alarm taşınır, iptal olursa kalkar. Bildirimden **Alarmı Kaldır** veya **Plan Değil** denebilir; ayarlardan tamamen kapatılabilir.
 - **Bir sohbette birden çok plan.** Pazartesi sınav ve çarşamba toplantı ayrı tutulur; mesaj ilgili plana uygulanır.
 - **"Toplantı" demeden de anlar.** Gün/saat belli ortak planlar (maç, yemek, yolculuk, "yarın 8'de bizde"). Emin değilse **Kesin mi?** diye sorar.
+- **Göreli zamanı anlar:** "2 ay sonra 22'sinde", "3 güne", "yarım saat sonra", "ay sonunda", "toplantı 1 saat ertelendi". "2 ay sonra 22'de" ayın 22'si sayılır; saat için "saat 22'de" yaz.
 - **Saati belli olmayan gün** ("pazartesi sınav var", "ödev cumaya kadar") kaydedilir; akşam 20:00'de önceden hatırlatır.
 - Güncellemede mevcut kayıtlar korunur (veritabanı 3→4 geçişi).
 

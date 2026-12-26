@@ -202,6 +202,14 @@ class MeetingIngestionCoordinator(
             customKeywords = settings.whatsAppKeywords
         )
         val activeEntity = activeContext?.let { ctx -> openPlans.first { it.id == ctx.id } }
+        // The bridge and the notification can both deliver one message; "1 saat ertelendi" must count once
+        if (openPlans.any {
+                it.sourceMessageText == message.messageText &&
+                    kotlin.math.abs(it.sourceMessageTimeMillis - message.timestampMillis) < REDELIVERY_MILLIS
+            }
+        ) {
+            return@withLock IngestionResult("Yinelenen mesaj atlandı.")
+        }
         if (activeEntity != null && message.timestampMillis < activeEntity.sourceMessageTimeMillis) {
             return@withLock IngestionResult("Daha yeni bir karar var, eski mesaj atlandı.")
         }
@@ -455,6 +463,7 @@ class MeetingIngestionCoordinator(
     }
 
     private companion object {
+        private const val REDELIVERY_MILLIS = 10 * 60_000L
         const val STALE_DISCUSSION_MILLIS = 48 * 3600_000L
         val MOVE_PROPOSAL = Regex("""(?<![a-z])(?:alalim|kaydiralim|erteleyelim|cekelim|kaydirsak|alsak|ertelesek)(?![a-z])""")
     }

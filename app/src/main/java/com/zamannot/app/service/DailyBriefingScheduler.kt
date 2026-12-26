@@ -47,8 +47,13 @@ object DailyBriefingScheduler {
         }
         val triggerMillis = nextZdt.toInstant().toEpochMilli()
 
+        // An inexact alarm can slip by an hour, and reopening the app meanwhile moved it to the next day
         runCatching {
-            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pending)
+            if (AlarmScheduler.canScheduleExactAlarms(context)) {
+                alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pending)
+            } else {
+                alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerMillis, pending)
+            }
         }
     }
 }

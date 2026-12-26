@@ -145,6 +145,15 @@ class PlanLifecycleTest {
     }
 
     @Test
+    fun `the same postponement arriving twice moves the plan and its reminder once`() = runTest {
+        say("Yarın 15:00'te toplantı var")
+        say("Toplantı 1 saat ertelendi")
+        say("Toplantı 1 saat ertelendi", sender = "Ali Yılmaz")
+        assertEquals(listOf("Toplantı" to "2026-12-26T16:00"), confirmed())
+        assertEquals(listOf("2026-12-26T15:45"), reminders())
+    }
+
+    @Test
     fun `chatter after a decision does not disturb the plan`() = runTest {
         say("Yarın 15:00'te toplantı var")
         listOf("Kim geliyor?", "Geliyor musun", "ok", "Tamamdır", "Tamam ben 5'te çıkıyorum evden", "8'de evdeyim", "Yemek yedin mi?", "Proje nasıl gidiyor?")
