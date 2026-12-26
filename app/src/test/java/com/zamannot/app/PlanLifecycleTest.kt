@@ -154,6 +154,15 @@ class PlanLifecycleTest {
     }
 
     @Test
+    fun `the same short yes can settle two different proposals`() = runTest {
+        say("Cuma 18:00 maç yapalım mı?")
+        say("Tamam olur")
+        say("Salı 10:00 sunum yapalım mı?")
+        say("Tamam olur")
+        assertEquals(listOf("2026-12-25T18:00", "2026-12-29T10:00"), confirmed().map { it.second })
+    }
+
+    @Test
     fun `chatter after a decision does not disturb the plan`() = runTest {
         say("Yarın 15:00'te toplantı var")
         listOf("Kim geliyor?", "Geliyor musun", "ok", "Tamamdır", "Tamam ben 5'te çıkıyorum evden", "8'de evdeyim", "Yemek yedin mi?", "Proje nasıl gidiyor?")

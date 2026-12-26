@@ -14,6 +14,7 @@ import com.zamannot.app.domain.HybridMeetingAnalyzer
 import com.zamannot.app.domain.MeetingAnalysisResult
 import com.zamannot.app.domain.MeetingStatus
 import com.zamannot.app.domain.OfflineTurkishMeetingAnalyzer
+import com.zamannot.app.domain.RelativeDates
 import com.zamannot.app.domain.ReminderPlanner
 import com.zamannot.app.domain.TurkishTextUtils
 import kotlinx.coroutines.sync.Mutex
@@ -202,8 +203,10 @@ class MeetingIngestionCoordinator(
             customKeywords = settings.whatsAppKeywords
         )
         val activeEntity = activeContext?.let { ctx -> openPlans.first { it.id == ctx.id } }
-        // The bridge and the notification can both deliver one message; "1 saat ertelendi" must count once
-        if (openPlans.any {
+        // The bridge and the notification can both deliver one message; "1 saat ertelendi" must count once.
+        // Only postponements are relative: a repeated "tamam olur" may well be answering another proposal.
+        val isShift = RelativeDates.postponement(TurkishTextUtils.lowercaseTr(message.messageText)) != null
+        if (isShift && openPlans.any {
                 it.sourceMessageText == message.messageText &&
                     kotlin.math.abs(it.sourceMessageTimeMillis - message.timestampMillis) < REDELIVERY_MILLIS
             }
