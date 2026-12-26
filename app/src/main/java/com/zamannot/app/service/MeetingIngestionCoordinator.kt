@@ -27,6 +27,12 @@ data class IngestionResult(
     val engineUsed: String? = null
 )
 
+data class ImportBatchResult(
+    val totalMessages: Int,
+    val confirmedCount: Int,
+    val discussingCount: Int
+)
+
 class MeetingIngestionCoordinator(
     private val trackedGroupDao: TrackedGroupDao,
     private val chatMessageDao: ChatMessageDao,
@@ -35,6 +41,7 @@ class MeetingIngestionCoordinator(
     private val hybridAnalyzer: HybridMeetingAnalyzer,
     private val notificationHelper: NotificationHelper,
     private val onCancelMeetingAlarm: suspend (Long) -> Unit = {},
+    private val onMeetingChanged: () -> Unit = {},
     private val json: Json = Json { ignoreUnknownKeys = true },
     private val zoneId: ZoneId = ZoneId.systemDefault()
 ) {
@@ -42,9 +49,26 @@ class MeetingIngestionCoordinator(
     private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm", TurkishTextUtils.TR_LOCALE)
     private val dateTimeFormatter = DateTimeFormatter.ofPattern("d MMM HH:mm", TurkishTextUtils.TR_LOCALE)
 
+    suspend fun ingestImportedMessages(
+        messages: List<ParsedWhatsAppMessage>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): ImportBatchResult {
+        var confirmed = 0
+        var discussing = 0
+        for (msg in messages) {
+            val res = ingestMessage(message = msg, nowMillis = nowMillis, bypassTimestampGate = true)
+            when (res.meetingNote?.status) {
+                MeetingStatus.CONFIRMED.name -> confirmed++
+                MeetingStatus.DISCUSSING.name -> discussing++
+            }
+        }
+        return ImportBatchResult(messages.size, confirmed, discussing)
+    }
+
     suspend fun ingestMessage(
         message: ParsedWhatsAppMessage,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        bypassTimestampGate: Boolean = false
     ): IngestionResult = ingestionMutex.withLock {
         val preview = if (message.isGroup && message.senderName.isNotBlank()) {
             "${message.senderName}: ${message.messageText.take(80)}"
@@ -90,11 +114,13 @@ class MeetingIngestionCoordinator(
 
         // 2. Evaluate tracking mode: Global (all except muted) vs Selected (tracked && !muted)
         val settings = appPreferences.getSettings()
-        if (group.isMuted) {
+        if (!bypassTimestampGate && group.isMuted) {
             return@withLock IngestionResult("Sohbet sessize alındı, atlandı.")
         }
 
-        val effectiveEnabledAtMillis = if (settings.whatsAppTrackAll) {
+        val effectiveEnabledAtMillis = if (bypassTimestampGate) {
+            nowMillis - 48L * 3600_000L
+        } else if (settings.whatsAppTrackAll) {
             val globalEnabledAt = if (settings.whatsAppGlobalEnabledAtMillis > 0L) {
                 settings.whatsAppGlobalEnabledAtMillis
             } else {
@@ -109,7 +135,7 @@ class MeetingIngestionCoordinator(
         }
 
         // 3. Strictly skip stale messages sent before tracking/install began
-        if (!WhatsAppNotificationParser.isAllowedTimestamp(message.timestampMillis, effectiveEnabledAtMillis)) {
+        if (!bypassTimestampGate && !WhatsAppNotificationParser.isAllowedTimestamp(message.timestampMillis, effectiveEnabledAtMillis)) {
             return@withLock IngestionResult("Eski mesaj atlandı.")
         }
 
@@ -205,6 +231,8 @@ class MeetingIngestionCoordinator(
         val status = result.status ?: return null
         val candidatesJson = json.encodeToString(result.candidateTimes)
         val trailJson = json.encodeToString(result.discussionTrail)
+        val effectiveMeetingUrl = result.meetingUrl?.takeIf { it.isNotBlank() }
+            ?: activeEntity?.meetingUrl.orEmpty()
 
         return when (status) {
             MeetingStatus.DISCUSSING -> {
@@ -218,9 +246,11 @@ class MeetingIngestionCoordinator(
                         sourceMessageTimeMillis = result.sourceMessageTimeMillis,
                         discussionTrailJson = trailJson,
                         engineUsed = result.engine.name,
-                        updatedAtMillis = nowMillis
+                        updatedAtMillis = nowMillis,
+                        meetingUrl = effectiveMeetingUrl
                     )
                     meetingNoteDao.update(updated)
+                    onMeetingChanged()
                     updated
                 } else {
                     val newEntity = MeetingNoteEntity(
@@ -238,9 +268,11 @@ class MeetingIngestionCoordinator(
                         engineUsed = result.engine.name,
                         alarmLeadMinutes = defaultAlarmLeadMinutes,
                         createdAtMillis = nowMillis,
-                        updatedAtMillis = nowMillis
+                        updatedAtMillis = nowMillis,
+                        meetingUrl = effectiveMeetingUrl
                     )
                     val id = meetingNoteDao.insert(newEntity)
+                    onMeetingChanged()
                     newEntity.copy(id = id)
                 }
             }
@@ -272,7 +304,8 @@ class MeetingIngestionCoordinator(
                         engineUsed = result.engine.name,
                         alarmSet = false,
                         alarmTimeMillis = null,
-                        updatedAtMillis = nowMillis
+                        updatedAtMillis = nowMillis,
+                        meetingUrl = effectiveMeetingUrl
                     )
                     meetingNoteDao.update(persisted)
                     shouldNotify = true
@@ -295,7 +328,8 @@ class MeetingIngestionCoordinator(
                         engineUsed = result.engine.name,
                         alarmSet = if (timeChanged) false else activeEntity.alarmSet,
                         alarmTimeMillis = if (timeChanged) null else activeEntity.alarmTimeMillis,
-                        updatedAtMillis = nowMillis
+                        updatedAtMillis = nowMillis,
+                        meetingUrl = effectiveMeetingUrl
                     )
                     meetingNoteDao.update(persisted)
                     shouldNotify = timeChanged
@@ -304,7 +338,8 @@ class MeetingIngestionCoordinator(
                 ) {
                     persisted = activeEntity.copy(
                         updatedAtMillis = nowMillis,
-                        discussionTrailJson = trailJson
+                        discussionTrailJson = trailJson,
+                        meetingUrl = effectiveMeetingUrl
                     )
                     meetingNoteDao.update(persisted)
                     shouldNotify = false
@@ -325,7 +360,8 @@ class MeetingIngestionCoordinator(
                         alarmSet = false,
                         alarmLeadMinutes = defaultAlarmLeadMinutes,
                         createdAtMillis = nowMillis,
-                        updatedAtMillis = nowMillis
+                        updatedAtMillis = nowMillis,
+                        meetingUrl = effectiveMeetingUrl
                     )
                     val id = meetingNoteDao.insert(entity)
                     persisted = entity.copy(id = id)
@@ -339,6 +375,7 @@ class MeetingIngestionCoordinator(
                         isReschedule = result.isReschedule
                     )
                 }
+                onMeetingChanged()
                 persisted
             }
 
@@ -363,6 +400,7 @@ class MeetingIngestionCoordinator(
                 if (wasAlarmSet) {
                     notificationHelper.showMeetingCancelledNotice(updated)
                 }
+                onMeetingChanged()
                 updated
             }
 

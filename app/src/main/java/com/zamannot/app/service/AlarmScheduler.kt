@@ -35,6 +35,8 @@ object AlarmScheduler {
     const val EXTRA_ALARM_SNOOZE_MINUTES = "extra_alarm_snooze_minutes"
     const val EXTRA_ALARM_SOURCE_TYPE = "extra_alarm_source_type"
     const val EXTRA_ALARM_SOURCE_ID = "extra_alarm_source_id"
+    const val EXTRA_ALARM_ACTION_URL = "extra_alarm_action_url"
+    const val EXTRA_ALARM_REPEAT_MASK = "extra_alarm_repeat_mask"
 
     const val EXTRA_MEETING_ID = "extra_meeting_id"
     const val EXTRA_NOTION_PAGE_ID = "extra_notion_page_id"
@@ -77,6 +79,8 @@ object AlarmScheduler {
             putExtra(EXTRA_ALARM_SNOOZE_MINUTES, alarm.snoozeMinutes)
             putExtra(EXTRA_ALARM_SOURCE_TYPE, alarm.sourceType)
             putExtra(EXTRA_ALARM_SOURCE_ID, alarm.sourceId)
+            putExtra(EXTRA_ALARM_ACTION_URL, alarm.actionUrl)
+            putExtra(EXTRA_ALARM_REPEAT_MASK, alarm.repeatDaysMask)
         }
         val firePendingIntent = PendingIntent.getBroadcast(
             context,
@@ -202,7 +206,8 @@ object AlarmScheduler {
             vibrate = vibrate,
             snoozeMinutes = snoozeMinutes,
             createdAtMillis = now,
-            updatedAtMillis = now
+            updatedAtMillis = now,
+            actionUrl = meeting.meetingUrl
         )
         val insertedId = alarmDao.insert(entity)
         val saved = entity.copy(id = insertedId)
@@ -216,6 +221,7 @@ object AlarmScheduler {
                 leadMinutes = leadMinutes,
                 updatedAtMillis = now
             )
+            com.zamannot.app.widget.WidgetUpdater.refreshAll(context)
         } else {
             alarmDao.deleteById(insertedId)
         }
@@ -270,7 +276,8 @@ object AlarmScheduler {
             vibrate = vibrate,
             snoozeMinutes = snoozeMinutes,
             createdAtMillis = now,
-            updatedAtMillis = now
+            updatedAtMillis = now,
+            actionUrl = task.notionUrl
         )
         val insertedId = alarmDao.insert(entity)
         val saved = entity.copy(id = insertedId)
@@ -278,6 +285,7 @@ object AlarmScheduler {
 
         if (result.success) {
             notionTaskDao.markAlarmSet(task.pageId, true)
+            com.zamannot.app.widget.WidgetUpdater.refreshAll(context)
         } else {
             alarmDao.deleteById(insertedId)
         }
@@ -293,10 +301,22 @@ object AlarmScheduler {
         vibrate: Boolean = true,
         snoozeMinutes: Int = 10,
         sourceType: String = SOURCE_MANUAL,
-        sourceId: String = ""
+        sourceId: String = "",
+        repeatDaysMask: Int = 0,
+        actionUrl: String = ""
     ): AlarmScheduleResult {
         val now = System.currentTimeMillis()
-        if (triggerMillis <= now) {
+        val effectiveTrigger = if (repeatDaysMask != 0) {
+            com.zamannot.app.domain.RepeatDays.computeNextTriggerMillis(
+                baseTriggerMillis = triggerMillis,
+                repeatDaysMask = repeatDaysMask,
+                nowMillis = now,
+                zoneId = zoneId
+            )
+        } else {
+            triggerMillis
+        }
+        if (effectiveTrigger <= now) {
             return AlarmScheduleResult(false, 0L, "Geçmiş zamana alarm kurulamaz.")
         }
 
@@ -304,20 +324,24 @@ object AlarmScheduler {
         val entity = AlarmEntity(
             title = cleanTitle,
             subtitle = subtitle.trim(),
-            triggerTimeMillis = triggerMillis,
+            triggerTimeMillis = effectiveTrigger,
             sourceType = sourceType,
             sourceId = sourceId,
             isEnabled = true,
             vibrate = vibrate,
             snoozeMinutes = snoozeMinutes.coerceIn(1, 60),
             createdAtMillis = now,
-            updatedAtMillis = now
+            updatedAtMillis = now,
+            repeatDaysMask = repeatDaysMask,
+            actionUrl = actionUrl
         )
         val insertedId = alarmDao.insert(entity)
         val saved = entity.copy(id = insertedId)
         val result = scheduleAlarm(context, saved)
         if (!result.success) {
             alarmDao.deleteById(insertedId)
+        } else {
+            com.zamannot.app.widget.WidgetUpdater.refreshAll(context)
         }
         return result
     }
@@ -330,7 +354,8 @@ object AlarmScheduler {
         vibrate: Boolean = true,
         snoozeMinutes: Int = 10,
         sourceType: String = SOURCE_MANUAL,
-        sourceId: String = ""
+        sourceId: String = "",
+        actionUrl: String = ""
     ): AlarmScheduleResult {
         val clampedSnooze = snoozeMinutes.coerceIn(1, 60)
         val triggerMillis = System.currentTimeMillis() + clampedSnooze * 60_000L
@@ -344,7 +369,9 @@ object AlarmScheduler {
             vibrate = vibrate,
             snoozeMinutes = clampedSnooze,
             sourceType = sourceType,
-            sourceId = sourceId
+            sourceId = sourceId,
+            repeatDaysMask = 0,
+            actionUrl = actionUrl
         )
     }
 
@@ -364,15 +391,15 @@ object AlarmScheduler {
             return AlarmScheduleResult(true, existing.triggerTimeMillis, "Alarm kapatıldı.", alarmId)
         }
 
-        var nextTrigger = existing.triggerTimeMillis
-        if (nextTrigger <= now) {
-            var zdt = Instant.ofEpochMilli(nextTrigger).atZone(zoneId)
-            val nowZdt = Instant.ofEpochMilli(now).atZone(zoneId)
-            zdt = zdt.withYear(nowZdt.year).withMonth(nowZdt.monthValue).withDayOfMonth(nowZdt.dayOfMonth)
-            if (zdt.toInstant().toEpochMilli() <= now) {
-                zdt = zdt.plusDays(1)
-            }
-            nextTrigger = zdt.toInstant().toEpochMilli()
+        val nextTrigger = if (existing.triggerTimeMillis <= now || existing.repeatDaysMask != 0) {
+            com.zamannot.app.domain.RepeatDays.computeNextTriggerMillis(
+                baseTriggerMillis = existing.triggerTimeMillis,
+                repeatDaysMask = existing.repeatDaysMask,
+                nowMillis = now,
+                zoneId = zoneId
+            )
+        } else {
+            existing.triggerTimeMillis
         }
 
         val updated = existing.copy(

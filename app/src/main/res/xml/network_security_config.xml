@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!-- Allow local Termux/LAN WhatsApp bridge connections (e.g. http://127.0.0.1:8787) -->
+    <base-config cleartextTrafficPermitted="true" />
+    <!-- Strictly enforce HTTPS for Notion and Gemini APIs -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="true">api.notion.com</domain>
+        <domain includeSubdomains="true">generativelanguage.googleapis.com</domain>
+    </domain-config>
+</network-security-config>

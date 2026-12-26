@@ -227,6 +227,8 @@ class OfflineTurkishMeetingAnalyzer(
         val matchedKeyword = latestMatchedCustom ?: recentMatchedCustom
         val title = inferMeetingTitle(latest.text, activeMeeting, recentContextMessages, customKeywords)
         val existingCandidates = activeMeeting?.candidateTimes?.toMutableList() ?: mutableListOf()
+        val extractedMeetingUrl = recentContextMessages.asReversed()
+            .firstNotNullOfOrNull { TurkishTextUtils.extractMeetingUrl(it.text) }
 
         // 1. Cancellation check (only if not asking a question and no replacement new time is proposed)
         if (isCancel && !isQuestion && parsedTimes.isEmpty() && activeMeeting != null) {
@@ -241,7 +243,8 @@ class OfflineTurkishMeetingAnalyzer(
                 sourceMessageTimeMillis = latest.timestampMillis,
                 discussionTrail = buildTrail(recentContextMessages),
                 engine = AnalysisEngine.OFFLINE_NLP,
-                matchedKeyword = matchedKeyword
+                matchedKeyword = matchedKeyword,
+                meetingUrl = extractedMeetingUrl
             )
         }
 
@@ -270,7 +273,8 @@ class OfflineTurkishMeetingAnalyzer(
                 sourceMessageTimeMillis = latest.timestampMillis,
                 discussionTrail = buildTrail(recentContextMessages),
                 engine = AnalysisEngine.OFFLINE_NLP,
-                matchedKeyword = matchedKeyword
+                matchedKeyword = matchedKeyword,
+                meetingUrl = extractedMeetingUrl
             )
         }
 
@@ -298,7 +302,8 @@ class OfflineTurkishMeetingAnalyzer(
                     discussionTrail = buildTrail(recentContextMessages),
                     engine = AnalysisEngine.OFFLINE_NLP,
                     isReschedule = timeChanged,
-                    matchedKeyword = matchedKeyword
+                    matchedKeyword = matchedKeyword,
+                    meetingUrl = extractedMeetingUrl
                 )
             }
         }
@@ -335,7 +340,8 @@ class OfflineTurkishMeetingAnalyzer(
                     discussionTrail = buildTrail(recentContextMessages),
                     engine = AnalysisEngine.OFFLINE_NLP,
                     isReschedule = wasRescheduled,
-                    matchedKeyword = matchedKeyword
+                    matchedKeyword = matchedKeyword,
+                    meetingUrl = extractedMeetingUrl
                 )
             } else {
                 // Single bare time without clear confirmation word -> mark as discussing so we never prematurely fire alarm
@@ -351,7 +357,8 @@ class OfflineTurkishMeetingAnalyzer(
                     sourceMessageTimeMillis = latest.timestampMillis,
                     discussionTrail = buildTrail(recentContextMessages),
                     engine = AnalysisEngine.OFFLINE_NLP,
-                    matchedKeyword = matchedKeyword
+                    matchedKeyword = matchedKeyword,
+                    meetingUrl = extractedMeetingUrl
                 )
             }
         }
@@ -373,7 +380,8 @@ class OfflineTurkishMeetingAnalyzer(
                     sourceMessageTimeMillis = latest.timestampMillis,
                     discussionTrail = buildTrail(recentContextMessages),
                     engine = AnalysisEngine.OFFLINE_NLP,
-                    matchedKeyword = matchedKeyword
+                    matchedKeyword = matchedKeyword,
+                    meetingUrl = extractedMeetingUrl
                 )
             }
         }

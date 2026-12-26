@@ -5,6 +5,7 @@
 -keep class com.zamannot.app.ZamanNotApplication { *; }
 -keep class com.zamannot.app.MainActivity { *; }
 -keep class com.zamannot.app.service.** { *; }
+-keep class com.zamannot.app.widget.** { *; }
 
 # Keep Room entities, DAOs, database and generated _Impl classes
 -keep class com.zamannot.app.data.db.** { *; }

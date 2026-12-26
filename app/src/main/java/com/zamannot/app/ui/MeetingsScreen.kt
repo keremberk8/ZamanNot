@@ -39,8 +39,10 @@ import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.FormatQuote
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.VideoCall
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
@@ -84,6 +86,7 @@ import com.zamannot.app.data.db.MeetingNoteEntity
 import com.zamannot.app.data.db.NotionTaskEntity
 import com.zamannot.app.data.prefs.AppSettings
 import com.zamannot.app.domain.MeetingStatus
+import com.zamannot.app.domain.RepeatDays
 import com.zamannot.app.domain.TurkishTextUtils
 import com.zamannot.app.ui.theme.ZamanNotThemeTokens
 import com.zamannot.app.ui.theme.tabular
@@ -120,7 +123,7 @@ fun MeetingsScreen(
     onUpdateNote: (Long, String) -> Unit,
     onManualConfirm: (MeetingNoteEntity, String) -> Unit,
     onDeleteMeeting: (Long) -> Unit,
-    onAddManualAlarm: (title: String, subtitle: String, triggerTimeMillis: Long, vibrate: Boolean) -> Unit,
+    onAddManualAlarm: (title: String, subtitle: String, triggerTimeMillis: Long, vibrate: Boolean, repeatDaysMask: Int) -> Unit,
     onToggleAlarm: (AlarmEntity, Boolean) -> Unit,
     onDeleteAlarm: (Long) -> Unit,
     onSetNotionTaskAlarm: (NotionTaskEntity) -> Unit,
@@ -401,8 +404,8 @@ fun MeetingsScreen(
     if (showAddAlarmDialog) {
         AddManualAlarmDialog(
             onDismiss = { showAddAlarmDialog = false },
-            onConfirm = { title, subtitle, triggerMillis, vibrate ->
-                onAddManualAlarm(title, subtitle, triggerMillis, vibrate)
+            onConfirm = { title, subtitle, triggerMillis, vibrate, repeatDaysMask ->
+                onAddManualAlarm(title, subtitle, triggerMillis, vibrate, repeatDaysMask)
                 showAddAlarmDialog = false
             }
         )
@@ -790,6 +793,7 @@ private fun ConfirmedMeetingCard(
     onEditNote: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val context = LocalContext.current
     val extended = ZamanNotThemeTokens.colors
     var selectedLead by remember(meeting.id, meeting.alarmLeadMinutes) {
         mutableIntStateOf(if (meeting.alarmLeadMinutes >= 0) meeting.alarmLeadMinutes else defaultLeadMinutes)
@@ -939,6 +943,34 @@ private fun ConfirmedMeetingCard(
                 }
             }
 
+            if (meeting.meetingUrl.isNotBlank()) {
+                val platform = TurkishTextUtils.detectMeetingPlatformLabel(meeting.meetingUrl)
+                val joinLabel = if (platform == "Toplantı Linki") "Toplantıya Katıl" else "$platform'e Katıl"
+                OutlinedButton(
+                    onClick = {
+                        runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(meeting.meetingUrl)))
+                        }
+                    },
+                    border = BorderStroke(1.dp, extended.meetingAccent),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.VideoCall,
+                        contentDescription = null,
+                        tint = extended.meetingAccent,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = joinLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = extended.meetingAccent,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+
             Row(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1053,6 +1085,25 @@ private fun BuiltInAlarmCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+                if (alarm.repeatDaysMask != 0) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Repeat,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = RepeatDays.formatMaskTr(alarm.repeatDaysMask),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -1223,16 +1274,17 @@ private fun EmptyMeetingsCard(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 private fun AddManualAlarmDialog(
     onDismiss: () -> Unit,
-    onConfirm: (title: String, subtitle: String, triggerTimeMillis: Long, vibrate: Boolean) -> Unit
+    onConfirm: (title: String, subtitle: String, triggerTimeMillis: Long, vibrate: Boolean, repeatDaysMask: Int) -> Unit
 ) {
     val defaultTime = remember { LocalTime.now(TR_ZONE).plusMinutes(30) }
     var title by remember { mutableStateOf("") }
     var subtitle by remember { mutableStateOf("") }
     var dayOffset by remember { mutableIntStateOf(0) } // 0 = Bugün, 1 = Yarın
+    var repeatDaysMask by remember { mutableIntStateOf(0) }
     var vibrate by remember { mutableStateOf(true) }
 
     val timeState = rememberTimePickerState(
@@ -1267,20 +1319,55 @@ private fun AddManualAlarmDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = dayOffset == 0,
-                        onClick = { dayOffset = 0 },
-                        label = { Text("Bugün") }
-                    )
-                    FilterChip(
-                        selected = dayOffset == 1,
-                        onClick = { dayOffset = 1 },
-                        label = { Text("Yarın") }
-                    )
+                if (repeatDaysMask == 0) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = dayOffset == 0,
+                            onClick = { dayOffset = 0 },
+                            label = { Text("Bugün") }
+                        )
+                        FilterChip(
+                            selected = dayOffset == 1,
+                            onClick = { dayOffset = 1 },
+                            label = { Text("Yarın") }
+                        )
+                    }
                 }
 
                 TimeInput(state = timeState)
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Tekrar (${RepeatDays.formatMaskTr(repeatDaysMask)})",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = repeatDaysMask == 0,
+                            onClick = { repeatDaysMask = 0 },
+                            label = { Text("Tek sefer") }
+                        )
+                        FilterChip(
+                            selected = repeatDaysMask == RepeatDays.WEEKDAYS,
+                            onClick = { repeatDaysMask = RepeatDays.WEEKDAYS },
+                            label = { Text("Hafta içi") }
+                        )
+                        FilterChip(
+                            selected = repeatDaysMask == RepeatDays.EVERY_DAY,
+                            onClick = { repeatDaysMask = RepeatDays.EVERY_DAY },
+                            label = { Text("Her gün") }
+                        )
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        RepeatDays.ORDERED_DAYS.forEach { (bit, label) ->
+                            FilterChip(
+                                selected = (repeatDaysMask and bit) != 0,
+                                onClick = { repeatDaysMask = RepeatDays.toggleBit(repeatDaysMask, bit) },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1296,15 +1383,15 @@ private fun AddManualAlarmDialog(
             Button(
                 onClick = {
                     val nowZdt = Instant.now().atZone(TR_ZONE)
-                    var targetDate = nowZdt.toLocalDate().plusDays(dayOffset.toLong())
+                    val targetDate = nowZdt.toLocalDate().plusDays(if (repeatDaysMask == 0) dayOffset.toLong() else 0L)
                     var candidate = targetDate
                         .atTime(LocalTime.of(timeState.hour, timeState.minute))
                         .atZone(TR_ZONE)
-                    if (dayOffset == 0 && !candidate.isAfter(nowZdt)) {
+                    if (repeatDaysMask == 0 && dayOffset == 0 && !candidate.isAfter(nowZdt)) {
                         candidate = candidate.plusDays(1)
                     }
                     val finalTitle = title.trim().ifBlank { "ZamanNot Alarmı" }
-                    onConfirm(finalTitle, subtitle.trim(), candidate.toInstant().toEpochMilli(), vibrate)
+                    onConfirm(finalTitle, subtitle.trim(), candidate.toInstant().toEpochMilli(), vibrate, repeatDaysMask)
                 }
             ) {
                 Text("Alarm Kur")

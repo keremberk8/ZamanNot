@@ -29,6 +29,14 @@ class BootCompletedReceiver : BroadcastReceiver() {
                     AlarmScheduler.scheduleAlarm(context, alarm)
                 }
 
+                // Re-schedule daily morning briefing notification
+                DailyBriefingScheduler.scheduleNext(
+                    context = context,
+                    hour = settings.dailyBriefingHour,
+                    minute = settings.dailyBriefingMinute,
+                    enabled = settings.dailyBriefingEnabled
+                )
+
                 // Also evaluate any already-synced Notion deadlines that entered the reminder window
                 app.container.notionSyncRepository.checkDeadlineReminders(now)
             } finally {

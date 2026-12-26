@@ -2,9 +2,12 @@ package com.zamannot.app.ui
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.provider.OpenableColumns
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -20,8 +23,13 @@ import com.zamannot.app.domain.MeetingStatus
 import com.zamannot.app.domain.NotionUserInfo
 import com.zamannot.app.domain.TurkishTextUtils
 import com.zamannot.app.service.AlarmScheduler
+import com.zamannot.app.service.BridgeStatusReport
+import com.zamannot.app.service.DailyBriefingScheduler
 import com.zamannot.app.service.MonitoringForegroundService
+import com.zamannot.app.service.WhatsAppExportParser
 import com.zamannot.app.service.WhatsAppNotificationListenerService
+import com.zamannot.app.widget.WidgetUpdater
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -31,6 +39,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.time.Instant
 import java.time.LocalTime
@@ -81,6 +90,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _isCheckingAi = MutableStateFlow(false)
     val isCheckingAi: StateFlow<Boolean> = _isCheckingAi.asStateFlow()
+
+    private val _isSyncingBridge = MutableStateFlow(false)
+    val isSyncingBridge: StateFlow<Boolean> = _isSyncingBridge.asStateFlow()
+
+    private val _bridgeStatusReport = MutableStateFlow<BridgeStatusReport?>(null)
+    val bridgeStatusReport: StateFlow<BridgeStatusReport?> = _bridgeStatusReport.asStateFlow()
+
+    private val _bridgePairingCode = MutableStateFlow<String?>(null)
+    val bridgePairingCode: StateFlow<String?> = _bridgePairingCode.asStateFlow()
 
     private val _notionUsers = MutableStateFlow<List<NotionUserInfo>>(emptyList())
     val notionUsers: StateFlow<List<NotionUserInfo>> = _notionUsers.asStateFlow()
@@ -135,6 +153,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Shared WhatsApp Export / Text Import ---
+    fun handleSharedIntent(intent: Intent) {
+        if (intent.action != Intent.ACTION_SEND) return
+        viewModelScope.launch {
+            val streamUri: Uri? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+            val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT)
+            val parsed = withContext(Dispatchers.IO) {
+                when {
+                    streamUri != null -> parseSharedStream(streamUri)
+                    !sharedText.isNullOrBlank() -> WhatsAppExportParser.parseSharedText(
+                        rawText = sharedText,
+                        fallbackChatName = "Paylaşılan Sohbet"
+                    )
+                    else -> emptyList()
+                }
+            }
+            if (parsed.isEmpty()) {
+                emitMessage("Paylaşılan içerikte son 48 saate ait toplantı mesajı bulunamadı.")
+                return@launch
+            }
+            val result = container.meetingIngestionCoordinator.ingestImportedMessages(parsed)
+            WidgetUpdater.refreshAll(app)
+            emitMessage(
+                "${result.totalMessages} mesaj tarandı: ${result.confirmedCount} kesinleşen, ${result.discussingCount} tartışılan"
+            )
+        }
+    }
+
+    private fun parseSharedStream(uri: Uri): List<com.zamannot.app.service.ParsedWhatsAppMessage> {
+        val resolver = app.contentResolver
+        val fileName = runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment
+        val bytes = runCatching {
+            resolver.openInputStream(uri)?.use { stream ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(8192)
+                val maxBytes = 5 * 1024 * 1024
+                var total = 0
+                while (true) {
+                    val read = stream.read(buf)
+                    if (read <= 0) break
+                    total += read
+                    if (total > maxBytes) break
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            }
+        }.getOrNull() ?: return emptyList()
+
+        val isZip = (fileName?.endsWith(".zip", ignoreCase = true) == true) ||
+            (bytes.size >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte())
+        val rawText = if (isZip) {
+            WhatsAppExportParser.extractTextFromZipBytes(bytes)
+        } else {
+            bytes.toString(Charsets.UTF_8)
+        } ?: return emptyList()
+
+        val chatTitle = WhatsAppExportParser.inferChatTitleFromFileName(fileName)
+        return WhatsAppExportParser.parseSharedText(
+            rawText = rawText,
+            fallbackChatName = chatTitle
+        )
+    }
+
     // --- Meetings Actions ---
     fun setMeetingAlarm(meeting: MeetingNoteEntity, leadMinutes: Int) {
         viewModelScope.launch {
@@ -173,6 +263,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 updatedAtMillis = now
             )
             container.meetingNoteDao.update(updated)
+            WidgetUpdater.refreshAll(app)
             emitMessage("Toplantı $formatted olarak kesinleştirildi.")
         }
     }
@@ -203,12 +294,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             container.meetingNoteDao.deleteById(meetingId)
+            WidgetUpdater.refreshAll(app)
             emitMessage("Kayıt silindi.")
         }
     }
 
     // --- Standalone Built-in Alarms ---
-    fun addManualAlarm(title: String, subtitle: String, triggerTimeMillis: Long, vibrate: Boolean) {
+    fun addManualAlarm(
+        title: String,
+        subtitle: String,
+        triggerTimeMillis: Long,
+        vibrate: Boolean,
+        repeatDaysMask: Int = 0
+    ) {
         viewModelScope.launch {
             val result = AlarmScheduler.createAndScheduleManualAlarm(
                 context = app,
@@ -216,7 +314,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 title = title,
                 subtitle = subtitle,
                 triggerMillis = triggerTimeMillis,
-                vibrate = vibrate
+                vibrate = vibrate,
+                repeatDaysMask = repeatDaysMask
             )
             emitMessage(result.methodDescription)
         }
@@ -230,6 +329,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 alarmId = alarm.id,
                 enabled = enabled
             )
+            WidgetUpdater.refreshAll(app)
             emitMessage(result.methodDescription)
         }
     }
@@ -243,6 +343,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 meetingNoteDao = container.meetingNoteDao,
                 notionTaskDao = container.notionTaskDao
             )
+            WidgetUpdater.refreshAll(app)
             emitMessage("Alarm silindi.")
         }
     }
@@ -253,7 +354,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         notes: String,
         startTimeMillis: Long,
         createAlarm: Boolean,
-        leadMinutes: Int
+        leadMinutes: Int,
+        repeatDaysMask: Int = 0
     ) {
         val cleanTitle = title.trim()
         if (cleanTitle.isEmpty()) return
@@ -264,19 +366,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             if (createAlarm) {
                 val rawTrigger = startTimeMillis - leadMinutes * 60_000L
-                val triggerMillis = if (startTimeMillis > now && rawTrigger < now + 15_000L) {
+                val triggerMillis = if (repeatDaysMask == 0 && startTimeMillis > now && rawTrigger < now + 15_000L) {
                     (now + 15_000L).coerceAtMost(startTimeMillis)
                 } else {
                     rawTrigger
                 }
-                if (triggerMillis > now) {
+                if (repeatDaysMask != 0 || triggerMillis > now) {
                     val res = AlarmScheduler.createAndScheduleManualAlarm(
                         context = app,
                         alarmDao = container.alarmDao,
                         title = cleanTitle,
                         subtitle = notes.trim().ifBlank { "Takvim etkinliği" },
                         triggerMillis = triggerMillis,
-                        vibrate = true
+                        vibrate = true,
+                        repeatDaysMask = repeatDaysMask
                     )
                     if (res.success && res.alarmId > 0L) {
                         linkedAlarmId = res.alarmId
@@ -294,9 +397,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     startTimeMillis = startTimeMillis,
                     category = "PERSONAL",
                     alarmId = linkedAlarmId,
-                    createdAtMillis = now
+                    createdAtMillis = now,
+                    repeatDaysMask = repeatDaysMask
                 )
             )
+            WidgetUpdater.refreshAll(app)
             emitMessage("Etkinlik takvime eklendi$alarmNote.")
         }
     }
@@ -313,6 +418,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             container.calendarEventDao.deleteById(event.id)
+            WidgetUpdater.refreshAll(app)
             emitMessage("Etkinlik silindi.")
         }
     }
@@ -350,6 +456,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (completed) {
                 container.notionTaskDao.markRead(pageId)
             }
+            WidgetUpdater.refreshAll(app)
         }
     }
 
@@ -582,12 +689,99 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setDailyBriefing(enabled: Boolean, hour: Int, minute: Int) {
+        viewModelScope.launch {
+            container.appPreferences.setDailyBriefing(enabled, hour, minute)
+            DailyBriefingScheduler.scheduleNext(app, hour, minute, enabled)
+            val hhmm = "%02d:%02d".format(hour, minute)
+            emitMessage(
+                if (enabled) "Sabah özeti bildirimi her gün $hhmm için ayarlandı."
+                else "Sabah özeti bildirimi kapatıldı."
+            )
+        }
+    }
+
+    fun saveBridgeConfig(url: String, token: String, enabled: Boolean) {
+        viewModelScope.launch {
+            val cleanUrl = url.trim()
+            val cleanToken = token.trim()
+            val canEnable = enabled && cleanUrl.isNotBlank() && cleanToken.isNotBlank()
+            container.appPreferences.setWhatsAppBridgeConfig(cleanUrl, cleanToken, canEnable)
+            if (canEnable || settings.value.foregroundMonitoringEnabled) {
+                MonitoringForegroundService.start(app, settings.value.notionSyncIntervalMinutes)
+            } else {
+                MonitoringForegroundService.stop(app)
+            }
+            emitMessage(
+                when {
+                    canEnable -> "Bağlı cihaz köprüsü kaydedildi ve canlı takip başlatıldı."
+                    enabled -> "Köprüyü aktif etmek için URL ve Token gir."
+                    else -> "Bağlı cihaz köprüsü kapatıldı."
+                }
+            )
+        }
+    }
+
+    fun testBridgeConnection(url: String, token: String) {
+        val effectiveUrl = url.trim().ifBlank { settings.value.whatsAppBridgeUrl }
+        val effectiveToken = token.trim().ifBlank { settings.value.whatsAppBridgeToken }
+        viewModelScope.launch {
+            _isSyncingBridge.value = true
+            try {
+                val report = container.whatsAppBridgeClient.fetchStatus(effectiveUrl, effectiveToken)
+                _bridgeStatusReport.value = report
+                emitMessage(report.message)
+            } finally {
+                _isSyncingBridge.value = false
+            }
+        }
+    }
+
+    fun requestBridgePairingCode(url: String, token: String, phoneNumber: String) {
+        val effectiveUrl = url.trim().ifBlank { settings.value.whatsAppBridgeUrl }
+        val effectiveToken = token.trim().ifBlank { settings.value.whatsAppBridgeToken }
+        viewModelScope.launch {
+            _isSyncingBridge.value = true
+            try {
+                val res = container.whatsAppBridgeClient.requestPairingCode(
+                    rawBaseUrl = effectiveUrl,
+                    token = effectiveToken,
+                    phoneNumber = phoneNumber
+                )
+                res.onSuccess { code ->
+                    _bridgePairingCode.value = code
+                    emitMessage("Eşleştirme kodu alındı: $code (WhatsApp → Bağlı cihazlar)")
+                }.onFailure { err ->
+                    emitMessage("Eşleştirme kodu alınamadı: ${err.message ?: "hata"}")
+                }
+            } finally {
+                _isSyncingBridge.value = false
+            }
+        }
+    }
+
+    fun syncBridgeNow() {
+        if (_isSyncingBridge.value) return
+        viewModelScope.launch {
+            _isSyncingBridge.value = true
+            try {
+                val statusMsg = container.syncWhatsAppBridgeOnce()
+                emitMessage(statusMsg)
+            } finally {
+                _isSyncingBridge.value = false
+            }
+        }
+    }
+
     fun toggleForegroundMonitoring(enabled: Boolean) {
         viewModelScope.launch {
             container.appPreferences.setForegroundMonitoringEnabled(enabled)
+            val bridgeActive = settings.value.whatsAppBridgeEnabled && settings.value.isBridgeConfigured
             if (enabled) {
                 MonitoringForegroundService.start(app, settings.value.notionSyncIntervalMinutes)
                 emitMessage("Canlı takip servisi başlatıldı.")
+            } else if (bridgeActive) {
+                emitMessage("Notion canlı takibi durduruldu (WhatsApp köprüsü çalışmaya devam ediyor).")
             } else {
                 MonitoringForegroundService.stop(app)
                 emitMessage("Canlı takip servisi durduruldu (15 dk arka plan kontrolü sürer).")

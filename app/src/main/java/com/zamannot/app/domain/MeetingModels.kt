@@ -45,5 +45,6 @@ data class MeetingAnalysisResult(
     val discussionTrail: List<String>,
     val engine: AnalysisEngine,
     val isReschedule: Boolean = false,
-    val matchedKeyword: String? = null
+    val matchedKeyword: String? = null,
+    val meetingUrl: String? = null
 )

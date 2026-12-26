@@ -59,7 +59,8 @@ data class MeetingNoteEntity(
     val alarmTimeMillis: Long? = null,
     val alarmLeadMinutes: Int = 15,
     val createdAtMillis: Long = 0L,
-    val updatedAtMillis: Long = 0L
+    val updatedAtMillis: Long = 0L,
+    val meetingUrl: String = ""
 )
 
 @Entity(tableName = "notion_tasks")
@@ -105,7 +106,9 @@ data class AlarmEntity(
     val vibrate: Boolean = true,
     val snoozeMinutes: Int = 10,
     val createdAtMillis: Long = 0L,
-    val updatedAtMillis: Long = 0L
+    val updatedAtMillis: Long = 0L,
+    val repeatDaysMask: Int = 0,
+    val actionUrl: String = ""
 )
 
 @Entity(
@@ -120,5 +123,6 @@ data class CalendarEventEntity(
     val endTimeMillis: Long? = null,
     val category: String = "PERSONAL",
     val alarmId: Long? = null,
-    val createdAtMillis: Long = 0L
+    val createdAtMillis: Long = 0L,
+    val repeatDaysMask: Int = 0
 )

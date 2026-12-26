@@ -94,6 +94,12 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun captureTabFromIntent(intent: Intent?) {
+        if (intent?.action == Intent.ACTION_SEND) {
+            requestedTabFromIntent = NotificationHelper.TAB_MEETINGS
+            viewModel.handleSharedIntent(intent)
+            intent.action = null
+            return
+        }
         val tab = intent?.getIntExtra(NotificationHelper.EXTRA_OPEN_TAB, -1) ?: -1
         if (tab in 0..3) {
             requestedTabFromIntent = tab
@@ -119,6 +125,9 @@ private fun ZamanNotAppScaffold(
     val permissions by viewModel.permissions.collectAsState()
     val isSyncingNotion by viewModel.isSyncingNotion.collectAsState()
     val isCheckingAi by viewModel.isCheckingAi.collectAsState()
+    val isSyncingBridge by viewModel.isSyncingBridge.collectAsState()
+    val bridgeStatusReport by viewModel.bridgeStatusReport.collectAsState()
+    val bridgePairingCode by viewModel.bridgePairingCode.collectAsState()
     val notionUsers by viewModel.notionUsers.collectAsState()
     val notionConnectionReport by viewModel.notionConnectionReport.collectAsState()
 
@@ -301,7 +310,10 @@ private fun ZamanNotAppScaffold(
                     groups = groups,
                     notionUsers = notionUsers,
                     notionConnectionReport = notionConnectionReport,
+                    bridgeStatusReport = bridgeStatusReport,
+                    bridgePairingCode = bridgePairingCode,
                     isSyncingNotion = isSyncingNotion,
+                    isSyncingBridge = isSyncingBridge,
                     isCheckingAi = isCheckingAi,
                     onRequestPostNotificationPermission = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -316,6 +328,10 @@ private fun ZamanNotAppScaffold(
                     onAddWhatsAppKeyword = viewModel::addWhatsAppKeyword,
                     onRemoveWhatsAppKeyword = viewModel::removeWhatsAppKeyword,
                     onResetWhatsAppKeywords = viewModel::resetWhatsAppKeywords,
+                    onSaveBridgeConfig = viewModel::saveBridgeConfig,
+                    onTestBridgeConnection = viewModel::testBridgeConnection,
+                    onRequestBridgePairingCode = viewModel::requestBridgePairingCode,
+                    onSyncBridgeNow = viewModel::syncBridgeNow,
                     onSaveNotionToken = viewModel::saveNotionToken,
                     onFetchNotionUsers = viewModel::fetchNotionUsers,
                     onSelectNotionUser = viewModel::selectNotionUser,
@@ -327,6 +343,7 @@ private fun ZamanNotAppScaffold(
                     onSaveGemini = viewModel::saveGeminiSettings,
                     onVerifyGeminiConnection = viewModel::verifyGeminiConnection,
                     onSetDefaultLeadMinutes = viewModel::setDefaultAlarmLeadMinutes,
+                    onSetDailyBriefing = viewModel::setDailyBriefing,
                     onToggleForegroundMonitoring = viewModel::toggleForegroundMonitoring
                 )
             }

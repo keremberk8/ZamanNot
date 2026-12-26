@@ -40,6 +40,7 @@ class AppContainer(private val context: Context) {
     val notificationHelper: NotificationHelper = NotificationHelper(context)
     val geminiRestClient: GeminiRestClient = GeminiRestClient()
     val notionApiClient: NotionApiClient = NotionApiClient()
+    val whatsAppBridgeClient = com.zamannot.app.service.WhatsAppBridgeClient()
 
     val isNetworkAvailable: () -> Boolean = {
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -72,6 +73,9 @@ class AppContainer(private val context: Context) {
                 AlarmScheduler.cancelAlarm(context, existingAlarm.id)
                 alarmDao.deleteById(existingAlarm.id)
             }
+        },
+        onMeetingChanged = {
+            com.zamannot.app.widget.WidgetUpdater.refreshAll(context)
         }
     )
 
@@ -81,8 +85,44 @@ class AppContainer(private val context: Context) {
         appPreferences = appPreferences,
         geminiRestClient = geminiRestClient,
         notificationHelper = notificationHelper,
-        isNetworkAvailable = isNetworkAvailable
+        isNetworkAvailable = isNetworkAvailable,
+        onAfterSync = {
+            com.zamannot.app.widget.WidgetUpdater.refreshAll(context)
+        }
     )
+
+    suspend fun syncWhatsAppBridgeOnce(): String {
+        val settings = appPreferences.getSettings()
+        if (!settings.whatsAppBridgeEnabled || !settings.isBridgeConfigured) {
+            return "Köprü pasif."
+        }
+        val poll = whatsAppBridgeClient.pollMessages(
+            rawBaseUrl = settings.whatsAppBridgeUrl,
+            token = settings.whatsAppBridgeToken,
+            sinceSeq = settings.whatsAppBridgeLastSeq
+        )
+        return poll.fold(
+            onSuccess = { result ->
+                var processed = 0
+                for (msg in result.messages) {
+                    meetingIngestionCoordinator.ingestMessage(msg)
+                    processed++
+                }
+                val statusMsg = if (result.connected) {
+                    "Köprü aktif · $processed yeni mesaj işlendi"
+                } else {
+                    "Köprü açık ama WhatsApp bağlı değil"
+                }
+                appPreferences.setWhatsAppBridgeSyncState(result.latestSeq, statusMsg)
+                statusMsg
+            },
+            onFailure = { err ->
+                val statusMsg = "Köprü hatası: ${err.message ?: "ulaşılamadı"}"
+                appPreferences.setWhatsAppBridgeSyncState(settings.whatsAppBridgeLastSeq, statusMsg)
+                statusMsg
+            }
+        )
+    }
 
     init {
         appScope.launch {

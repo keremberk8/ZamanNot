@@ -15,3 +15,6 @@ keystore.properties
 *.keystore
 *.p12
 .zamannot-keys/
+whatsapp-bridge/node_modules/
+whatsapp-bridge/data/
+whatsapp-bridge/.env

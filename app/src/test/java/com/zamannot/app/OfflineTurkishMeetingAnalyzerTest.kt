@@ -564,4 +564,37 @@ class OfflineTurkishMeetingAnalyzerTest {
             )
         )
     }
+
+    @Test
+    fun `meetingUrl is extracted from same or earlier message in conversation window`() {
+        val sameMsg = analyzer.analyze(
+            "Proje Ekibi",
+            listOf(
+                AnalyzerMessage(
+                    1,
+                    "Ayşe",
+                    "Yarın 15:00'te toplantı kesin. Link: https://meet.google.com/abc-defg-hij.",
+                    nowMillis
+                )
+            ),
+            null,
+            nowMillis
+        )
+        assertNotNull(sameMsg)
+        assertEquals(MeetingStatus.CONFIRMED, sameMsg!!.status)
+        assertEquals("https://meet.google.com/abc-defg-hij", sameMsg.meetingUrl)
+
+        val earlierMsg = analyzer.analyze(
+            "Proje Ekibi",
+            listOf(
+                AnalyzerMessage(1, "Ayşe", "Toplantı Zoom linki: https://zoom.us/j/555666777", nowMillis - 120_000),
+                AnalyzerMessage(2, "Mehmet", "Toplantı yarın 16:00'da kesin", nowMillis)
+            ),
+            null,
+            nowMillis
+        )
+        assertNotNull(earlierMsg)
+        assertEquals(MeetingStatus.CONFIRMED, earlierMsg!!.status)
+        assertEquals("https://zoom.us/j/555666777", earlierMsg.meetingUrl)
+    }
 }

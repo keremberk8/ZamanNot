@@ -26,6 +26,7 @@ class NotificationHelper(private val context: Context) {
         const val CHANNEL_EXACT_ALARM = "channel_exact_alarm"
         const val CHANNEL_ALARM_RINGING = "channel_alarm_ringing"
         const val CHANNEL_MONITORING = "channel_monitoring_service"
+        const val CHANNEL_DAILY_BRIEFING = "channel_daily_briefing"
 
         const val EXTRA_OPEN_TAB = "extra_open_tab"
         const val TAB_MEETINGS = 0
@@ -116,6 +117,15 @@ class NotificationHelper(private val context: Context) {
             setShowBadge(false)
         }
 
+        val dailyBriefingChannel = NotificationChannel(
+            CHANNEL_DAILY_BRIEFING,
+            context.getString(R.string.channel_daily_briefing_name),
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = context.getString(R.string.channel_daily_briefing_desc)
+            enableVibration(false)
+        }
+
         manager.createNotificationChannels(
             listOf(
                 meetingChannel,
@@ -123,7 +133,8 @@ class NotificationHelper(private val context: Context) {
                 notionDeadlineChannel,
                 exactAlarmChannel,
                 alarmRingingChannel,
-                monitoringChannel
+                monitoringChannel,
+                dailyBriefingChannel
             )
         )
     }
@@ -178,7 +189,7 @@ class NotificationHelper(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_MEETING_CONFIRMED)
+        val builder = NotificationCompat.Builder(context, CHANNEL_MEETING_CONFIRMED)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(body)
@@ -189,9 +200,19 @@ class NotificationHelper(private val context: Context) {
             .setAutoCancel(true)
             .addAction(0, "Alarm Kur", alarmNowPending)
             .addAction(0, "15 dk Önce", alarm15Pending)
-            .build()
 
-        notifySafe(notificationId, notification)
+        if (meeting.meetingUrl.isNotBlank()) {
+            val joinIntent = Intent(Intent.ACTION_VIEW, Uri.parse(meeting.meetingUrl))
+            val joinPending = PendingIntent.getActivity(
+                context,
+                notificationId * 10 + 3,
+                joinIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(0, "Katıl", joinPending)
+        }
+
+        notifySafe(notificationId, builder.build())
     }
 
     fun showMeetingCancelledNotice(meeting: MeetingNoteEntity) {
@@ -376,7 +397,8 @@ class NotificationHelper(private val context: Context) {
         vibrate: Boolean,
         snoozeMinutes: Int,
         sourceType: String = AlarmScheduler.SOURCE_MANUAL,
-        sourceId: String = ""
+        sourceId: String = "",
+        actionUrl: String = ""
     ): Notification {
         val fullScreenIntent = AlarmRingingActivity.createIntent(
             context = context,
@@ -386,7 +408,8 @@ class NotificationHelper(private val context: Context) {
             vibrate = vibrate,
             snoozeMinutes = snoozeMinutes,
             sourceType = sourceType,
-            sourceId = sourceId
+            sourceId = sourceId,
+            actionUrl = actionUrl
         )
         val fullScreenPending = PendingIntent.getActivity(
             context,
@@ -411,7 +434,8 @@ class NotificationHelper(private val context: Context) {
             vibrate = vibrate,
             snoozeMinutes = snoozeMinutes,
             sourceType = sourceType,
-            sourceId = sourceId
+            sourceId = sourceId,
+            actionUrl = actionUrl
         )
         val snoozePending = PendingIntent.getService(
             context,
@@ -435,6 +459,69 @@ class NotificationHelper(private val context: Context) {
             .addAction(0, "Alarmı Kapat", dismissPending)
             .addAction(0, "$snoozeMinutes dk Ertele", snoozePending)
             .build()
+    }
+
+    fun showDailyBriefingNotification(
+        meetingsToday: List<MeetingNoteEntity>,
+        notionDueToday: List<NotionTaskEntity>,
+        eventsToday: List<com.zamannot.app.data.db.CalendarEventEntity>
+    ) {
+        val notificationId = 8850
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            putExtra(EXTRA_OPEN_TAB, TAB_MEETINGS)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPending = PendingIntent.getActivity(
+            context,
+            notificationId,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val zoneId = java.time.ZoneId.systemDefault()
+        val lines = mutableListOf<String>()
+        if (meetingsToday.isNotEmpty()) {
+            lines.add("• Toplantılar (${meetingsToday.size}):")
+            meetingsToday.take(4).forEach { m ->
+                val t = m.meetingTimeMillis?.let { com.zamannot.app.domain.TurkishTextUtils.formatTimeShort(it, zoneId) } ?: "--:--"
+                lines.add("  $t ${m.title} (${m.groupDisplayName})")
+            }
+        }
+        if (notionDueToday.isNotEmpty()) {
+            lines.add("• Bugün biten Notion görevleri (${notionDueToday.size}):")
+            notionDueToday.take(4).forEach { n ->
+                val t = n.dueTimeMillis?.let { com.zamannot.app.domain.TurkishTextUtils.formatTimeShort(it, zoneId) } ?: "--:--"
+                lines.add("  $t ${n.title}")
+            }
+        }
+        if (eventsToday.isNotEmpty()) {
+            lines.add("• Kişisel etkinlikler (${eventsToday.size}):")
+            eventsToday.take(3).forEach { e ->
+                val t = com.zamannot.app.domain.TurkishTextUtils.formatTimeShort(e.startTimeMillis, zoneId)
+                lines.add("  $t ${e.title}")
+            }
+        }
+
+        val summary = buildString {
+            val parts = mutableListOf<String>()
+            if (meetingsToday.isNotEmpty()) parts.add("${meetingsToday.size} toplantı")
+            if (notionDueToday.isNotEmpty()) parts.add("${notionDueToday.size} Notion bitişi")
+            if (eventsToday.isNotEmpty()) parts.add("${eventsToday.size} etkinlik")
+            append("Bugün: ")
+            append(parts.joinToString(" · "))
+        }
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_DAILY_BRIEFING)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("Günaydın — ZamanNot Sabah Özeti")
+            .setContentText(summary)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(lines.joinToString("\n")))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setContentIntent(openPending)
+            .setAutoCancel(true)
+            .build()
+
+        notifySafe(notificationId, notification)
     }
 
     fun buildMonitoringNotification(intervalMinutes: Int): Notification {

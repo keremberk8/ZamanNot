@@ -20,6 +20,8 @@ class NotionSyncWorker(
         app.container.database.meetingNoteDao().expirePastMeetings(now, now - 15 * 60_000L)
         app.container.notionSyncRepository.syncNow()
         app.container.notionSyncRepository.checkDeadlineReminders(now)
+        app.container.syncWhatsAppBridgeOnce()
+        com.zamannot.app.widget.WidgetUpdater.refreshAll(applicationContext)
         return Result.success()
     }
 

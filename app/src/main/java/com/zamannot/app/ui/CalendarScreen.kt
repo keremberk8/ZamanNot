@@ -1,5 +1,7 @@
 package com.zamannot.app.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,7 +37,9 @@ import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.AlarmOn
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.VideoCall
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -67,6 +71,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -79,6 +84,7 @@ import com.zamannot.app.data.db.CalendarEventEntity
 import com.zamannot.app.data.db.MeetingNoteEntity
 import com.zamannot.app.data.db.NotionTaskEntity
 import com.zamannot.app.domain.MeetingStatus
+import com.zamannot.app.domain.RepeatDays
 import com.zamannot.app.domain.TurkishTextUtils
 import com.zamannot.app.ui.theme.ZamanNotThemeTokens
 import com.zamannot.app.ui.theme.tabular
@@ -128,7 +134,7 @@ fun CalendarScreen(
     calendarEvents: List<CalendarEventEntity>,
     alarms: List<AlarmEntity>,
     defaultLeadMinutes: Int,
-    onAddPersonalEvent: (title: String, notes: String, startTimeMillis: Long, createAlarm: Boolean, leadMinutes: Int) -> Unit,
+    onAddPersonalEvent: (title: String, notes: String, startTimeMillis: Long, createAlarm: Boolean, leadMinutes: Int, repeatDaysMask: Int) -> Unit,
     onDeletePersonalEvent: (CalendarEventEntity) -> Unit,
     onSetMeetingAlarm: (MeetingNoteEntity, Int) -> Unit,
     onSetNotionAlarm: (NotionTaskEntity) -> Unit,
@@ -165,8 +171,8 @@ fun CalendarScreen(
         alarms.filter { it.sourceType == "MANUAL" && it.id !in linkedAlarmIds }
     }
 
-    // Build per-day indicator map for all visible dates.
-    val dayIndicators = remember(confirmedMeetings, datedNotionTasks, calendarEvents, standaloneManualAlarms) {
+    // Build per-day indicator map for all visible dates (including recurring events).
+    val dayIndicators = remember(confirmedMeetings, datedNotionTasks, calendarEvents, standaloneManualAlarms, displayedMonth) {
         val map = mutableMapOf<LocalDate, DayDotIndicators>()
         confirmedMeetings.forEach { m ->
             val d = Instant.ofEpochMilli(m.meetingTimeMillis!!).atZone(TR_ZONE_CAL).toLocalDate()
@@ -178,10 +184,19 @@ fun CalendarScreen(
             val cur = map[d] ?: DayDotIndicators()
             map[d] = cur.copy(hasNotion = true)
         }
+        val monthDays = (1..displayedMonth.lengthOfMonth()).map { displayedMonth.atDay(it) }
         calendarEvents.forEach { e ->
-            val d = Instant.ofEpochMilli(e.startTimeMillis).atZone(TR_ZONE_CAL).toLocalDate()
-            val cur = map[d] ?: DayDotIndicators()
-            map[d] = cur.copy(hasPersonal = true)
+            val startDate = Instant.ofEpochMilli(e.startTimeMillis).atZone(TR_ZONE_CAL).toLocalDate()
+            val cur = map[startDate] ?: DayDotIndicators()
+            map[startDate] = cur.copy(hasPersonal = true)
+            if (e.repeatDaysMask != 0) {
+                monthDays.forEach { cellDate ->
+                    if (!cellDate.isBefore(startDate) && RepeatDays.matchesDate(e.repeatDaysMask, cellDate)) {
+                        val existing = map[cellDate] ?: DayDotIndicators()
+                        map[cellDate] = existing.copy(hasPersonal = true)
+                    }
+                }
+            }
         }
         standaloneManualAlarms.forEach { a ->
             val d = Instant.ofEpochMilli(a.triggerTimeMillis).atZone(TR_ZONE_CAL).toLocalDate()
@@ -191,7 +206,7 @@ fun CalendarScreen(
         map
     }
 
-    // Build chronological agenda for selectedDate.
+    // Build chronological agenda for selectedDate (including recurring events).
     val selectedDayAgenda = remember(selectedDate, confirmedMeetings, datedNotionTasks, calendarEvents, standaloneManualAlarms) {
         val items = mutableListOf<AgendaEntry>()
         confirmedMeetings.forEach { m ->
@@ -207,8 +222,19 @@ fun CalendarScreen(
             }
         }
         calendarEvents.forEach { event ->
-            if (Instant.ofEpochMilli(event.startTimeMillis).atZone(TR_ZONE_CAL).toLocalDate() == selectedDate) {
-                items += AgendaEntry.PersonalEventItem(event, event.startTimeMillis)
+            val startZdt = Instant.ofEpochMilli(event.startTimeMillis).atZone(TR_ZONE_CAL)
+            val startDate = startZdt.toLocalDate()
+            val matches = startDate == selectedDate || (
+                event.repeatDaysMask != 0 &&
+                    !selectedDate.isBefore(startDate) &&
+                    RepeatDays.matchesDate(event.repeatDaysMask, selectedDate)
+                )
+            if (matches) {
+                val displayMillis = selectedDate.atTime(startZdt.toLocalTime())
+                    .atZone(TR_ZONE_CAL)
+                    .toInstant()
+                    .toEpochMilli()
+                items += AgendaEntry.PersonalEventItem(event, displayMillis)
             }
         }
         standaloneManualAlarms.forEach { alarm ->
@@ -497,8 +523,8 @@ fun CalendarScreen(
             selectedDate = selectedDate,
             defaultLeadMinutes = defaultLeadMinutes,
             onDismiss = { showAddEventDialog = false },
-            onConfirm = { title, notes, startMillis, createAlarm, leadMinutes ->
-                onAddPersonalEvent(title, notes, startMillis, createAlarm, leadMinutes)
+            onConfirm = { title, notes, startMillis, createAlarm, leadMinutes, repeatDaysMask ->
+                onAddPersonalEvent(title, notes, startMillis, createAlarm, leadMinutes, repeatDaysMask)
                 showAddEventDialog = false
             }
         )
@@ -609,6 +635,7 @@ private fun CalendarMeetingRow(
     timeMillis: Long,
     onSetAlarm: () -> Unit
 ) {
+    val context = LocalContext.current
     val extended = ZamanNotThemeTokens.colors
     val timeLabel = TurkishTextUtils.formatTimeShort(timeMillis, TR_ZONE_CAL)
 
@@ -657,6 +684,33 @@ private fun CalendarMeetingRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+        if (meeting.meetingUrl.isNotBlank()) {
+            val platform = TurkishTextUtils.detectMeetingPlatformLabel(meeting.meetingUrl)
+            val joinLabel = if (platform == "Toplantı Linki") "Toplantıya Katıl" else "$platform'e Katıl"
+            OutlinedButton(
+                onClick = {
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(meeting.meetingUrl)))
+                    }
+                },
+                border = BorderStroke(1.dp, extended.meetingAccent),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.VideoCall,
+                    contentDescription = null,
+                    tint = extended.meetingAccent,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    text = joinLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = extended.meetingAccent,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
     }
 }
@@ -791,6 +845,28 @@ private fun CalendarPersonalEventRow(
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                     )
                 }
+                if (event.repeatDaysMask != 0) {
+                    Surface(shape = RoundedCornerShape(50), color = extended.surfaceInset) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Repeat,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = RepeatDays.formatMaskTr(event.repeatDaysMask),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
+                }
             }
             IconButton(onClick = onDelete) {
                 Icon(
@@ -873,6 +949,25 @@ private fun CalendarStandaloneAlarmRow(
                         style = MaterialTheme.typography.titleSmall.tabular(),
                         fontWeight = FontWeight.SemiBold
                     )
+                    if (alarm.repeatDaysMask != 0) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Repeat,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Text(
+                                text = RepeatDays.formatMaskTr(alarm.repeatDaysMask),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
                     if (alarm.subtitle.isNotBlank()) {
                         Text(
                             text = alarm.subtitle,
@@ -931,7 +1026,7 @@ private fun AddCalendarEventDialog(
     selectedDate: LocalDate,
     defaultLeadMinutes: Int,
     onDismiss: () -> Unit,
-    onConfirm: (title: String, notes: String, startMillis: Long, createAlarm: Boolean, leadMinutes: Int) -> Unit
+    onConfirm: (title: String, notes: String, startMillis: Long, createAlarm: Boolean, leadMinutes: Int, repeatDaysMask: Int) -> Unit
 ) {
     val defaultTime = remember {
         val nextHour = LocalTime.now(TR_ZONE_CAL).plusHours(1).withMinute(0)
@@ -941,6 +1036,7 @@ private fun AddCalendarEventDialog(
     var notes by remember { mutableStateOf("") }
     var createAlarm by remember { mutableStateOf(true) }
     var selectedLead by remember { mutableIntStateOf(defaultLeadMinutes) }
+    var repeatDaysMask by remember { mutableIntStateOf(0) }
 
     val timeState = rememberTimePickerState(
         initialHour = defaultTime.hour,
@@ -989,6 +1085,39 @@ private fun AddCalendarEventDialog(
                 Text("Saat", style = MaterialTheme.typography.labelLarge)
                 TimeInput(state = timeState)
 
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Tekrar (${RepeatDays.formatMaskTr(repeatDaysMask)})",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = repeatDaysMask == 0,
+                            onClick = { repeatDaysMask = 0 },
+                            label = { Text("Tek sefer") }
+                        )
+                        FilterChip(
+                            selected = repeatDaysMask == RepeatDays.WEEKDAYS,
+                            onClick = { repeatDaysMask = RepeatDays.WEEKDAYS },
+                            label = { Text("Hafta içi") }
+                        )
+                        FilterChip(
+                            selected = repeatDaysMask == RepeatDays.EVERY_DAY,
+                            onClick = { repeatDaysMask = RepeatDays.EVERY_DAY },
+                            label = { Text("Her gün") }
+                        )
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        RepeatDays.ORDERED_DAYS.forEach { (bit, label) ->
+                            FilterChip(
+                                selected = (repeatDaysMask and bit) != 0,
+                                onClick = { repeatDaysMask = RepeatDays.toggleBit(repeatDaysMask, bit) },
+                                label = { Text(label, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                }
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1026,7 +1155,7 @@ private fun AddCalendarEventDialog(
                         val zdt = selectedDate
                             .atTime(LocalTime.of(timeState.hour, timeState.minute))
                             .atZone(TR_ZONE_CAL)
-                        onConfirm(trimmed, notes.trim(), zdt.toInstant().toEpochMilli(), createAlarm, selectedLead)
+                        onConfirm(trimmed, notes.trim(), zdt.toInstant().toEpochMilli(), createAlarm, selectedLead, repeatDaysMask)
                     }
                 },
                 enabled = title.trim().isNotEmpty()

@@ -107,4 +107,68 @@ class TurkishTextUtilsTest {
         assertTrue(TurkishTextUtils.matchesKeywordSmart("Stajım yarın başlıyor", "staj"))
         assertTrue(TurkishTextUtils.matchesKeywordSmart("Ödevimiz cuma bitiyor", "ödev"))
     }
+
+    @Test
+    fun `extractMeetingUrl extracts known platforms and strips trailing punctuation`() {
+        assertEquals(
+            "https://meet.google.com/abc-defg-hij",
+            TurkishTextUtils.extractMeetingUrl("Toplantı linki: https://meet.google.com/abc-defg-hij.")
+        )
+        assertEquals(
+            "https://us02web.zoom.us/j/987654321?pwd=abc",
+            TurkishTextUtils.extractMeetingUrl("Katılın (https://us02web.zoom.us/j/987654321?pwd=abc)")
+        )
+        assertEquals(
+            "https://teams.microsoft.com/l/meetup-join/xyz",
+            TurkishTextUtils.extractMeetingUrl("Teams: https://teams.microsoft.com/l/meetup-join/xyz,")
+        )
+        assertEquals(
+            "https://discord.gg/zamannot",
+            TurkishTextUtils.extractMeetingUrl("Akşam https://discord.gg/zamannot!")
+        )
+        assertEquals(
+            "https://example.com/room-42",
+            TurkishTextUtils.extractMeetingUrl("Toplantı linki https://example.com/room-42")
+        )
+        org.junit.Assert.assertNull(
+            TurkishTextUtils.extractMeetingUrl("Bugün hava güzel https://example.com/news")
+        )
+    }
+
+    @Test
+    fun `detectMeetingPlatformLabel recognizes supported conferencing platforms`() {
+        assertEquals("Google Meet", TurkishTextUtils.detectMeetingPlatformLabel("https://meet.google.com/abc-defg-hij"))
+        assertEquals("Zoom", TurkishTextUtils.detectMeetingPlatformLabel("https://us02web.zoom.us/j/123"))
+        assertEquals("Microsoft Teams", TurkishTextUtils.detectMeetingPlatformLabel("https://teams.microsoft.com/l/123"))
+        assertEquals("Discord", TurkishTextUtils.detectMeetingPlatformLabel("https://discord.gg/abc"))
+        assertEquals("Jitsi Meet", TurkishTextUtils.detectMeetingPlatformLabel("https://meet.jit.si/room"))
+        assertEquals("Webex", TurkishTextUtils.detectMeetingPlatformLabel("https://acme.webex.com/meet/room"))
+        assertEquals("Whereby", TurkishTextUtils.detectMeetingPlatformLabel("https://whereby.com/team"))
+        assertEquals("Toplantı Linki", TurkishTextUtils.detectMeetingPlatformLabel("https://example.com/meeting"))
+    }
+
+    @Test
+    fun `RepeatDays formats masks and computes next matching trigger`() {
+        val rd = com.zamannot.app.domain.RepeatDays
+        assertEquals("Tek sefer", rd.formatMaskTr(0))
+        assertEquals("Hafta içi", rd.formatMaskTr(rd.WEEKDAYS))
+        assertEquals("Hafta sonu", rd.formatMaskTr(rd.WEEKEND))
+        assertEquals("Her gün", rd.formatMaskTr(rd.EVERY_DAY))
+        assertEquals("Her Pzt, Çar", rd.formatMaskTr(rd.MON or rd.WED))
+
+        // nowZdt is Friday 2026-12-25 10:00 +03:00
+        // Base time 14:00 -> same day (Friday 14:00)
+        val sameDayBase = nowZdt.withHour(14).withMinute(0).toInstant().toEpochMilli()
+        val nextSameDay = rd.computeNextTriggerMillis(sameDayBase, rd.WEEKDAYS, nowMillis, zoneId)
+        val nextSameZdt = java.time.Instant.ofEpochMilli(nextSameDay).atZone(zoneId)
+        assertEquals(25, nextSameZdt.dayOfMonth)
+        assertEquals(14, nextSameZdt.hour)
+
+        // Base time 09:00 (already passed on Friday) with WEEKDAYS -> rolls to Monday Dec 28 09:00
+        val passedBase = nowZdt.withHour(9).withMinute(0).toInstant().toEpochMilli()
+        val nextWeekday = rd.computeNextTriggerMillis(passedBase, rd.WEEKDAYS, nowMillis, zoneId)
+        val nextWeekdayZdt = java.time.Instant.ofEpochMilli(nextWeekday).atZone(zoneId)
+        assertEquals(28, nextWeekdayZdt.dayOfMonth)
+        assertEquals(9, nextWeekdayZdt.hour)
+    }
 }

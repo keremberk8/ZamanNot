@@ -75,7 +75,8 @@ private data class RingingAlarmUiState(
     val vibrate: Boolean = true,
     val snoozeMinutes: Int = 10,
     val sourceType: String = "MANUAL",
-    val sourceId: String = ""
+    val sourceId: String = "",
+    val actionUrl: String = ""
 )
 
 class AlarmRingingActivity : ComponentActivity() {
@@ -112,6 +113,13 @@ class AlarmRingingActivity : ComponentActivity() {
                         AlarmRingingService.dismiss(this, state.alarmId)
                         finish()
                     },
+                    onOpenLink = { url ->
+                        AlarmRingingService.dismiss(this, state.alarmId)
+                        runCatching {
+                            startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+                        }
+                        finish()
+                    },
                     onSnooze = {
                         AlarmRingingService.snooze(
                             context = this,
@@ -121,7 +129,8 @@ class AlarmRingingActivity : ComponentActivity() {
                             vibrate = state.vibrate,
                             snoozeMinutes = state.snoozeMinutes,
                             sourceType = state.sourceType,
-                            sourceId = state.sourceId
+                            sourceId = state.sourceId,
+                            actionUrl = state.actionUrl
                         )
                         finish()
                     }
@@ -160,7 +169,8 @@ class AlarmRingingActivity : ComponentActivity() {
             snoozeMinutes = (intent?.getIntExtra(AlarmRingingService.EXTRA_SNOOZE_MINUTES, 10) ?: 10)
                 .coerceIn(1, 60),
             sourceType = intent?.getStringExtra(AlarmRingingService.EXTRA_SOURCE_TYPE) ?: "MANUAL",
-            sourceId = intent?.getStringExtra(AlarmRingingService.EXTRA_SOURCE_ID).orEmpty()
+            sourceId = intent?.getStringExtra(AlarmRingingService.EXTRA_SOURCE_ID).orEmpty(),
+            actionUrl = intent?.getStringExtra(AlarmRingingService.EXTRA_ACTION_URL).orEmpty()
         )
     }
 
@@ -173,7 +183,8 @@ class AlarmRingingActivity : ComponentActivity() {
             vibrate: Boolean,
             snoozeMinutes: Int,
             sourceType: String = "MANUAL",
-            sourceId: String = ""
+            sourceId: String = "",
+            actionUrl: String = ""
         ): Intent {
             return Intent(context, AlarmRingingActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -186,6 +197,7 @@ class AlarmRingingActivity : ComponentActivity() {
                 putExtra(AlarmRingingService.EXTRA_SNOOZE_MINUTES, snoozeMinutes)
                 putExtra(AlarmRingingService.EXTRA_SOURCE_TYPE, sourceType)
                 putExtra(AlarmRingingService.EXTRA_SOURCE_ID, sourceId)
+                putExtra(AlarmRingingService.EXTRA_ACTION_URL, actionUrl)
             }
         }
     }
@@ -215,6 +227,7 @@ private fun AlarmRingingTheme(content: @Composable () -> Unit) {
 private fun AlarmRingingScreen(
     state: RingingAlarmUiState,
     onDismiss: () -> Unit,
+    onOpenLink: (String) -> Unit,
     onSnooze: () -> Unit
 ) {
     val trLocale = remember { Locale.forLanguageTag("tr-TR") }
@@ -397,8 +410,33 @@ private fun AlarmRingingScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(bottom = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                if (state.actionUrl.isNotBlank()) {
+                    val platform = com.zamannot.app.domain.TurkishTextUtils.detectMeetingPlatformLabel(state.actionUrl)
+                    Button(
+                        onClick = { onOpenLink(state.actionUrl) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(58.dp),
+                        shape = RoundedCornerShape(18.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFF059669),
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Text(
+                            text = if (state.sourceType.equals("NOTION", ignoreCase = true)) {
+                                "Notion'da Aç ve Kapat"
+                            } else {
+                                "Kapat ve $platform'e Katıl"
+                            },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
                 Button(
                     onClick = onDismiss,
                     modifier = Modifier

@@ -35,11 +35,20 @@ data class AppSettings(
     val foregroundMonitoringEnabled: Boolean = false,
     val whatsAppTrackAll: Boolean = true,
     val whatsAppKeywords: Set<String> = DEFAULT_WHATSAPP_KEYWORDS,
-    val whatsAppGlobalEnabledAtMillis: Long = 0L
+    val whatsAppGlobalEnabledAtMillis: Long = 0L,
+    val dailyBriefingEnabled: Boolean = true,
+    val dailyBriefingHour: Int = 8,
+    val dailyBriefingMinute: Int = 30,
+    val whatsAppBridgeUrl: String = "",
+    val whatsAppBridgeToken: String = "",
+    val whatsAppBridgeEnabled: Boolean = false,
+    val whatsAppBridgeLastSeq: Long = 0L,
+    val whatsAppBridgeLastStatus: String = ""
 ) {
     val hasNotionToken: Boolean get() = notionToken.isNotBlank()
     val hasGeminiKey: Boolean get() = geminiApiKey.isNotBlank()
     val isAiActive: Boolean get() = aiEnabled && hasGeminiKey
+    val isBridgeConfigured: Boolean get() = whatsAppBridgeUrl.isNotBlank() && whatsAppBridgeToken.isNotBlank()
 
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-helium"
@@ -112,6 +121,14 @@ class AppPreferences(private val context: Context) {
         val WHATSAPP_TRACK_ALL = booleanPreferencesKey("whatsapp_track_all")
         val WHATSAPP_KEYWORDS = stringSetPreferencesKey("whatsapp_keywords")
         val WHATSAPP_GLOBAL_ENABLED_AT = longPreferencesKey("whatsapp_global_enabled_at_ms")
+        val DAILY_BRIEFING_ENABLED = booleanPreferencesKey("daily_briefing_enabled")
+        val DAILY_BRIEFING_HOUR = intPreferencesKey("daily_briefing_hour")
+        val DAILY_BRIEFING_MINUTE = intPreferencesKey("daily_briefing_minute")
+        val WHATSAPP_BRIDGE_URL = stringPreferencesKey("whatsapp_bridge_url")
+        val WHATSAPP_BRIDGE_TOKEN = stringPreferencesKey("whatsapp_bridge_token_enc")
+        val WHATSAPP_BRIDGE_ENABLED = booleanPreferencesKey("whatsapp_bridge_enabled")
+        val WHATSAPP_BRIDGE_LAST_SEQ = longPreferencesKey("whatsapp_bridge_last_seq")
+        val WHATSAPP_BRIDGE_LAST_STATUS = stringPreferencesKey("whatsapp_bridge_last_status")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
@@ -135,7 +152,15 @@ class AppPreferences(private val context: Context) {
             foregroundMonitoringEnabled = prefs[Keys.FOREGROUND_MONITORING] ?: false,
             whatsAppTrackAll = prefs[Keys.WHATSAPP_TRACK_ALL] ?: true,
             whatsAppKeywords = prefs[Keys.WHATSAPP_KEYWORDS] ?: AppSettings.DEFAULT_WHATSAPP_KEYWORDS,
-            whatsAppGlobalEnabledAtMillis = prefs[Keys.WHATSAPP_GLOBAL_ENABLED_AT] ?: 0L
+            whatsAppGlobalEnabledAtMillis = prefs[Keys.WHATSAPP_GLOBAL_ENABLED_AT] ?: 0L,
+            dailyBriefingEnabled = prefs[Keys.DAILY_BRIEFING_ENABLED] ?: true,
+            dailyBriefingHour = prefs[Keys.DAILY_BRIEFING_HOUR] ?: 8,
+            dailyBriefingMinute = prefs[Keys.DAILY_BRIEFING_MINUTE] ?: 30,
+            whatsAppBridgeUrl = prefs[Keys.WHATSAPP_BRIDGE_URL].orEmpty(),
+            whatsAppBridgeToken = SecretCipher.decrypt(prefs[Keys.WHATSAPP_BRIDGE_TOKEN].orEmpty()),
+            whatsAppBridgeEnabled = prefs[Keys.WHATSAPP_BRIDGE_ENABLED] ?: false,
+            whatsAppBridgeLastSeq = prefs[Keys.WHATSAPP_BRIDGE_LAST_SEQ] ?: 0L,
+            whatsAppBridgeLastStatus = prefs[Keys.WHATSAPP_BRIDGE_LAST_STATUS].orEmpty()
         )
     }
 
@@ -271,5 +296,30 @@ class AppPreferences(private val context: Context) {
             }
         }
         return resolved
+    }
+
+    suspend fun setDailyBriefing(enabled: Boolean, hour: Int, minute: Int) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.DAILY_BRIEFING_ENABLED] = enabled
+            prefs[Keys.DAILY_BRIEFING_HOUR] = hour.coerceIn(0, 23)
+            prefs[Keys.DAILY_BRIEFING_MINUTE] = minute.coerceIn(0, 59)
+        }
+    }
+
+    suspend fun setWhatsAppBridgeConfig(url: String, token: String, enabled: Boolean) {
+        val cleanUrl = url.trim().trimEnd('/')
+        val cleanToken = token.trim()
+        context.dataStore.edit { prefs ->
+            prefs[Keys.WHATSAPP_BRIDGE_URL] = cleanUrl
+            prefs[Keys.WHATSAPP_BRIDGE_TOKEN] = SecretCipher.encrypt(cleanToken)
+            prefs[Keys.WHATSAPP_BRIDGE_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setWhatsAppBridgeSyncState(lastSeq: Long, statusMessage: String) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.WHATSAPP_BRIDGE_LAST_SEQ] = lastSeq.coerceAtLeast(0L)
+            prefs[Keys.WHATSAPP_BRIDGE_LAST_STATUS] = statusMessage
+        }
     }
 }

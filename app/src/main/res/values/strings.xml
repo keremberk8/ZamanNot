@@ -14,4 +14,7 @@
     <string name="channel_alarm_ringing_desc">ZamanNot dahili alarmı çalarken gösterilen tam ekran bildirim</string>
     <string name="channel_monitoring_name">Canlı Takip Servisi</string>
     <string name="channel_monitoring_desc">Notion görevlerini düzenli aralıklarla arka planda kontrol eder</string>
+    <string name="channel_daily_briefing_name">Sabah Özeti</string>
+    <string name="channel_daily_briefing_desc">Her sabah günün toplantıları, biten Notion görevleri ve etkinliklerinin tek özet bildirimi</string>
+    <string name="widget_description">Sıradaki WhatsApp toplantısını ve bugün biten Notion görevini ana ekranda gösterir</string>
 </resources>

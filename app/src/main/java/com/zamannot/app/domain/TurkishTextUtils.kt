@@ -250,5 +250,131 @@ object TurkishTextUtils {
             isOverdue = false
         )
     }
+
+    private val MEETING_URL_REGEX = Regex(
+        """https?://(?:[\w-]+\.)?(?:zoom\.us|meet\.google\.com|teams\.microsoft\.com|teams\.live\.com|discord\.gg|discord\.com/channels|meet\.jit\.si|webex\.com|whereby\.com|us\d+web\.zoom\.us)[^\s<>"{}|\\^`\[\]]*""",
+        RegexOption.IGNORE_CASE
+    )
+    private val GENERAL_URL_REGEX = Regex(
+        """https?://[^\s<>"{}|\\^`\[\]]+""",
+        RegexOption.IGNORE_CASE
+    )
+
+    fun extractMeetingUrl(text: String): String? {
+        val raw = MEETING_URL_REGEX.find(text)?.value
+            ?: if (asciiFoldTr(text).let {
+                    it.contains("toplanti") || it.contains("meeting") || it.contains("link") ||
+                        it.contains("katil") || it.contains("yayin") || it.contains("ders") ||
+                        it.contains("seminer") || it.contains("webinar")
+                }
+            ) {
+                GENERAL_URL_REGEX.find(text)?.value
+            } else {
+                null
+            }
+        return raw?.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '>', '"', '\'')
+            ?.takeIf { it.length > 10 }
+    }
+
+    fun detectMeetingPlatformLabel(url: String): String {
+        val lower = url.lowercase(Locale.ROOT)
+        return when {
+            "meet.google.com" in lower -> "Google Meet"
+            "zoom.us" in lower -> "Zoom"
+            "teams.microsoft.com" in lower || "teams.live.com" in lower -> "Microsoft Teams"
+            "discord.gg" in lower || "discord.com" in lower -> "Discord"
+            "meet.jit.si" in lower -> "Jitsi Meet"
+            "webex.com" in lower -> "Webex"
+            "whereby.com" in lower -> "Whereby"
+            else -> "Toplantı Linki"
+        }
+    }
+}
+
+object RepeatDays {
+    const val MON = 1
+    const val TUE = 2
+    const val WED = 4
+    const val THU = 8
+    const val FRI = 16
+    const val SAT = 32
+    const val SUN = 64
+
+    const val WEEKDAYS = MON or TUE or WED or THU or FRI
+    const val WEEKEND = SAT or SUN
+    const val EVERY_DAY = WEEKDAYS or WEEKEND
+
+    val ORDERED_DAYS: List<Pair<Int, String>> = listOf(
+        MON to "Pzt",
+        TUE to "Sal",
+        WED to "Çar",
+        THU to "Per",
+        FRI to "Cum",
+        SAT to "Cmt",
+        SUN to "Paz"
+    )
+
+    fun bitFor(dayOfWeek: java.time.DayOfWeek): Int = when (dayOfWeek) {
+        java.time.DayOfWeek.MONDAY -> MON
+        java.time.DayOfWeek.TUESDAY -> TUE
+        java.time.DayOfWeek.WEDNESDAY -> WED
+        java.time.DayOfWeek.THURSDAY -> THU
+        java.time.DayOfWeek.FRIDAY -> FRI
+        java.time.DayOfWeek.SATURDAY -> SAT
+        java.time.DayOfWeek.SUNDAY -> SUN
+    }
+
+    fun matchesDate(mask: Int, date: java.time.LocalDate): Boolean {
+        if (mask == 0) return false
+        return (mask and bitFor(date.dayOfWeek)) != 0
+    }
+
+    fun toggleBit(mask: Int, bit: Int): Int = mask xor bit
+
+    fun formatMaskTr(mask: Int): String {
+        val clean = mask and EVERY_DAY
+        return when (clean) {
+            0 -> "Tek sefer"
+            EVERY_DAY -> "Her gün"
+            WEEKDAYS -> "Hafta içi"
+            WEEKEND -> "Hafta sonu"
+            else -> {
+                val names = ORDERED_DAYS.filter { (bit, _) -> (clean and bit) != 0 }.map { it.second }
+                if (names.isEmpty()) "Tek sefer" else "Her ${names.joinToString(", ")}"
+            }
+        }
+    }
+
+    fun computeNextTriggerMillis(
+        baseTriggerMillis: Long,
+        repeatDaysMask: Int,
+        nowMillis: Long,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Long {
+        val cleanMask = repeatDaysMask and EVERY_DAY
+        val baseZdt = Instant.ofEpochMilli(baseTriggerMillis).atZone(zoneId)
+        val localTime = baseZdt.toLocalTime()
+        if (cleanMask == 0) {
+            if (baseTriggerMillis > nowMillis) return baseTriggerMillis
+            val nowZdt = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
+            var candidate = nowZdt.toLocalDate().atTime(localTime).atZone(zoneId)
+            if (candidate.toInstant().toEpochMilli() <= nowMillis) {
+                candidate = candidate.plusDays(1)
+            }
+            return candidate.toInstant().toEpochMilli()
+        }
+
+        val nowZdt = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
+        val startDate = nowZdt.toLocalDate()
+        for (offset in 0..7) {
+            val candidateDate = startDate.plusDays(offset.toLong())
+            if ((cleanMask and bitFor(candidateDate.dayOfWeek)) == 0) continue
+            val candidateMillis = candidateDate.atTime(localTime).atZone(zoneId).toInstant().toEpochMilli()
+            if (candidateMillis > nowMillis) {
+                return candidateMillis
+            }
+        }
+        return startDate.plusDays(7).atTime(localTime).atZone(zoneId).toInstant().toEpochMilli()
+    }
 }
 

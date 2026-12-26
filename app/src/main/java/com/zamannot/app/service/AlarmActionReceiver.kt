@@ -91,6 +91,8 @@ class AlarmActionReceiver : BroadcastReceiver() {
                     val sourceType = intent.getStringExtra(AlarmScheduler.EXTRA_ALARM_SOURCE_TYPE)
                         ?: AlarmScheduler.SOURCE_MANUAL
                     val sourceId = intent.getStringExtra(AlarmScheduler.EXTRA_ALARM_SOURCE_ID).orEmpty()
+                    val actionUrl = intent.getStringExtra(AlarmScheduler.EXTRA_ALARM_ACTION_URL).orEmpty()
+                    val repeatDaysMask = intent.getIntExtra(AlarmScheduler.EXTRA_ALARM_REPEAT_MASK, 0)
 
                     AlarmRingingService.startRinging(
                         context = context,
@@ -100,18 +102,35 @@ class AlarmActionReceiver : BroadcastReceiver() {
                         vibrate = vibrate,
                         snoozeMinutes = snoozeMinutes,
                         sourceType = sourceType,
-                        sourceId = sourceId
+                        sourceId = sourceId,
+                        actionUrl = actionUrl,
+                        repeatDaysMask = repeatDaysMask
                     )
 
                     if (alarmId > 0L) {
                         val pendingResult = goAsync()
                         CoroutineScope(Dispatchers.IO).launch {
                             try {
-                                app.container.database.alarmDao().setEnabled(
-                                    id = alarmId,
-                                    enabled = false,
-                                    updatedAtMillis = System.currentTimeMillis()
-                                )
+                                val dao = app.container.database.alarmDao()
+                                val existing = dao.getById(alarmId)
+                                val now = System.currentTimeMillis()
+                                val effectiveMask = existing?.repeatDaysMask ?: repeatDaysMask
+                                if (effectiveMask != 0 && existing != null) {
+                                    val nextTrigger = com.zamannot.app.domain.RepeatDays.computeNextTriggerMillis(
+                                        baseTriggerMillis = existing.triggerTimeMillis,
+                                        repeatDaysMask = effectiveMask,
+                                        nowMillis = now + 60_000L
+                                    )
+                                    val rescheduled = existing.copy(
+                                        triggerTimeMillis = nextTrigger,
+                                        isEnabled = true,
+                                        updatedAtMillis = now
+                                    )
+                                    dao.update(rescheduled)
+                                    AlarmScheduler.scheduleAlarm(context, rescheduled)
+                                } else {
+                                    dao.setEnabled(id = alarmId, enabled = false, updatedAtMillis = now)
+                                }
                             } finally {
                                 pendingResult.finish()
                             }

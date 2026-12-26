@@ -54,20 +54,28 @@ class MonitoringForegroundService : Service() {
         pollingJob?.cancel()
         pollingJob = serviceScope.launch {
             val app = applicationContext as? ZamanNotApplication ?: return@launch
+            var lastNotionCheckMillis = 0L
             while (isActive) {
                 val settings = app.container.appPreferences.getSettings()
-                if (!settings.foregroundMonitoringEnabled) {
+                val bridgeActive = settings.whatsAppBridgeEnabled && settings.isBridgeConfigured
+                if (!settings.foregroundMonitoringEnabled && !bridgeActive) {
                     stopSelf()
                     break
                 }
-                val intervalMinutes = settings.notionSyncIntervalMinutes.coerceIn(1, 60)
                 val now = System.currentTimeMillis()
-                app.container.database.meetingNoteDao().expirePastMeetings(now, now - 15 * 60_000L)
-                if (settings.hasNotionToken) {
-                    app.container.notionSyncRepository.syncNow()
+                if (bridgeActive) {
+                    app.container.syncWhatsAppBridgeOnce()
                 }
-                app.container.notionSyncRepository.checkDeadlineReminders(now)
-                delay(intervalMinutes * 60_000L)
+                val intervalMs = settings.notionSyncIntervalMinutes.coerceIn(1, 60) * 60_000L
+                if (settings.foregroundMonitoringEnabled && (now - lastNotionCheckMillis >= intervalMs)) {
+                    lastNotionCheckMillis = now
+                    app.container.database.meetingNoteDao().expirePastMeetings(now, now - 15 * 60_000L)
+                    if (settings.hasNotionToken) {
+                        app.container.notionSyncRepository.syncNow()
+                    }
+                    app.container.notionSyncRepository.checkDeadlineReminders(now)
+                }
+                delay(if (bridgeActive) 20_000L else intervalMs)
             }
         }
     }

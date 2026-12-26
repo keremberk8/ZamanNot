@@ -47,6 +47,8 @@ class AlarmRingingService : Service() {
     private var currentSnoozeMinutes: Int = 10
     private var currentSourceType: String = "MANUAL"
     private var currentSourceId: String = ""
+    private var currentActionUrl: String = ""
+    private var currentRepeatDaysMask: Int = 0
 
     private val autoStopRunnable = Runnable {
         stopRingingAndSelf()
@@ -65,11 +67,15 @@ class AlarmRingingService : Service() {
                 if (app != null && alarmId > 0L) {
                     serviceScope.launch {
                         try {
-                            app.container.database.alarmDao().setEnabled(
-                                id = alarmId,
-                                enabled = false,
-                                updatedAtMillis = System.currentTimeMillis()
-                            )
+                            val dao = app.container.database.alarmDao()
+                            val existing = dao.getById(alarmId)
+                            if (existing != null && existing.repeatDaysMask == 0) {
+                                dao.setEnabled(
+                                    id = alarmId,
+                                    enabled = false,
+                                    updatedAtMillis = System.currentTimeMillis()
+                                )
+                            }
                         } finally {
                             stopSelf(startId)
                         }
@@ -90,6 +96,7 @@ class AlarmRingingService : Service() {
                     .coerceIn(1, 60)
                 val sourceType = intent.getStringExtra(EXTRA_SOURCE_TYPE) ?: currentSourceType
                 val sourceId = intent.getStringExtra(EXTRA_SOURCE_ID) ?: currentSourceId
+                val actionUrl = intent.getStringExtra(EXTRA_ACTION_URL) ?: currentActionUrl
 
                 stopRingingResourcesAndNotification()
 
@@ -97,22 +104,27 @@ class AlarmRingingService : Service() {
                 if (app != null) {
                     serviceScope.launch {
                         try {
+                            val dao = app.container.database.alarmDao()
                             if (alarmId > 0L) {
-                                app.container.database.alarmDao().setEnabled(
-                                    id = alarmId,
-                                    enabled = false,
-                                    updatedAtMillis = System.currentTimeMillis()
-                                )
+                                val existing = dao.getById(alarmId)
+                                if (existing != null && existing.repeatDaysMask == 0) {
+                                    dao.setEnabled(
+                                        id = alarmId,
+                                        enabled = false,
+                                        updatedAtMillis = System.currentTimeMillis()
+                                    )
+                                }
                             }
                             AlarmScheduler.scheduleSnoozeAlarm(
                                 context = applicationContext,
-                                alarmDao = app.container.database.alarmDao(),
+                                alarmDao = dao,
                                 title = title,
                                 subtitle = subtitle,
                                 vibrate = vibrate,
                                 snoozeMinutes = snoozeMinutes,
                                 sourceType = sourceType,
-                                sourceId = sourceId
+                                sourceId = sourceId,
+                                actionUrl = actionUrl
                             )
                         } finally {
                             stopSelf(startId)
@@ -134,6 +146,8 @@ class AlarmRingingService : Service() {
                     .coerceIn(1, 60)
                 val sourceType = intent?.getStringExtra(EXTRA_SOURCE_TYPE) ?: "MANUAL"
                 val sourceId = intent?.getStringExtra(EXTRA_SOURCE_ID).orEmpty()
+                val actionUrl = intent?.getStringExtra(EXTRA_ACTION_URL).orEmpty()
+                val repeatDaysMask = intent?.getIntExtra(EXTRA_REPEAT_MASK, 0) ?: 0
 
                 startRingingInternal(
                     alarmId = alarmId,
@@ -142,7 +156,9 @@ class AlarmRingingService : Service() {
                     vibrate = vibrate,
                     snoozeMinutes = snoozeMinutes,
                     sourceType = sourceType,
-                    sourceId = sourceId
+                    sourceId = sourceId,
+                    actionUrl = actionUrl,
+                    repeatDaysMask = repeatDaysMask
                 )
                 return START_NOT_STICKY
             }
@@ -156,7 +172,9 @@ class AlarmRingingService : Service() {
         vibrate: Boolean,
         snoozeMinutes: Int,
         sourceType: String,
-        sourceId: String
+        sourceId: String,
+        actionUrl: String = "",
+        repeatDaysMask: Int = 0
     ) {
         currentAlarmId = alarmId
         currentTitle = title
@@ -165,6 +183,8 @@ class AlarmRingingService : Service() {
         currentSnoozeMinutes = snoozeMinutes
         currentSourceType = sourceType
         currentSourceId = sourceId
+        currentActionUrl = actionUrl
+        currentRepeatDaysMask = repeatDaysMask
 
         val app = applicationContext as? ZamanNotApplication
         val notificationHelper = app?.container?.notificationHelper ?: NotificationHelper(this)
@@ -175,7 +195,8 @@ class AlarmRingingService : Service() {
             vibrate = vibrate,
             snoozeMinutes = snoozeMinutes,
             sourceType = sourceType,
-            sourceId = sourceId
+            sourceId = sourceId,
+            actionUrl = actionUrl
         )
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -206,7 +227,8 @@ class AlarmRingingService : Service() {
             vibrate = vibrate,
             snoozeMinutes = snoozeMinutes,
             sourceType = sourceType,
-            sourceId = sourceId
+            sourceId = sourceId,
+            actionUrl = actionUrl
         )
         try {
             startActivity(activityIntent)
@@ -411,6 +433,8 @@ class AlarmRingingService : Service() {
         const val EXTRA_SNOOZE_MINUTES = "extra_alarm_snooze_minutes"
         const val EXTRA_SOURCE_TYPE = "extra_alarm_source_type"
         const val EXTRA_SOURCE_ID = "extra_alarm_source_id"
+        const val EXTRA_ACTION_URL = "extra_alarm_action_url"
+        const val EXTRA_REPEAT_MASK = "extra_alarm_repeat_mask"
 
         const val MAX_RING_DURATION_MS = 5 * 60_000L
 
@@ -425,7 +449,9 @@ class AlarmRingingService : Service() {
             vibrate: Boolean,
             snoozeMinutes: Int,
             sourceType: String = "MANUAL",
-            sourceId: String = ""
+            sourceId: String = "",
+            actionUrl: String = "",
+            repeatDaysMask: Int = 0
         ) {
             val intent = Intent(context, AlarmRingingService::class.java).apply {
                 action = ACTION_START_RINGING
@@ -436,6 +462,8 @@ class AlarmRingingService : Service() {
                 putExtra(EXTRA_SNOOZE_MINUTES, snoozeMinutes)
                 putExtra(EXTRA_SOURCE_TYPE, sourceType)
                 putExtra(EXTRA_SOURCE_ID, sourceId)
+                putExtra(EXTRA_ACTION_URL, actionUrl)
+                putExtra(EXTRA_REPEAT_MASK, repeatDaysMask)
             }
             try {
                 ContextCompat.startForegroundService(context, intent)
@@ -463,7 +491,8 @@ class AlarmRingingService : Service() {
             vibrate: Boolean,
             snoozeMinutes: Int,
             sourceType: String = "MANUAL",
-            sourceId: String = ""
+            sourceId: String = "",
+            actionUrl: String = ""
         ): Intent {
             return Intent(context, AlarmRingingService::class.java).apply {
                 action = ACTION_SNOOZE
@@ -474,6 +503,7 @@ class AlarmRingingService : Service() {
                 putExtra(EXTRA_SNOOZE_MINUTES, snoozeMinutes)
                 putExtra(EXTRA_SOURCE_TYPE, sourceType)
                 putExtra(EXTRA_SOURCE_ID, sourceId)
+                putExtra(EXTRA_ACTION_URL, actionUrl)
             }
         }
 
@@ -493,7 +523,8 @@ class AlarmRingingService : Service() {
             vibrate: Boolean,
             snoozeMinutes: Int,
             sourceType: String = "MANUAL",
-            sourceId: String = ""
+            sourceId: String = "",
+            actionUrl: String = ""
         ) {
             try {
                 context.startService(
@@ -505,7 +536,8 @@ class AlarmRingingService : Service() {
                         vibrate = vibrate,
                         snoozeMinutes = snoozeMinutes,
                         sourceType = sourceType,
-                        sourceId = sourceId
+                        sourceId = sourceId,
+                        actionUrl = actionUrl
                     )
                 )
             } catch (_: Exception) {

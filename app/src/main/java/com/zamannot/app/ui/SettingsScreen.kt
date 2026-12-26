@@ -27,15 +27,19 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Forum
 import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.RestartAlt
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Security
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -62,7 +66,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +78,7 @@ import com.zamannot.app.data.db.TrackedGroupEntity
 import com.zamannot.app.data.notion.NotionConnectionReport
 import com.zamannot.app.data.prefs.AppSettings
 import com.zamannot.app.domain.NotionUserInfo
+import com.zamannot.app.service.BridgeStatusReport
 import com.zamannot.app.ui.theme.ZamanNotThemeTokens
 import com.zamannot.app.ui.theme.tabular
 
@@ -82,7 +90,10 @@ fun SettingsScreen(
     groups: List<TrackedGroupEntity>,
     notionUsers: List<NotionUserInfo>,
     notionConnectionReport: NotionConnectionReport?,
+    bridgeStatusReport: BridgeStatusReport?,
+    bridgePairingCode: String?,
     isSyncingNotion: Boolean,
+    isSyncingBridge: Boolean,
     isCheckingAi: Boolean,
     onRequestPostNotificationPermission: () -> Unit,
     onSetWhatsAppTrackAll: (Boolean) -> Unit,
@@ -93,6 +104,10 @@ fun SettingsScreen(
     onAddWhatsAppKeyword: (String) -> Unit,
     onRemoveWhatsAppKeyword: (String) -> Unit,
     onResetWhatsAppKeywords: () -> Unit,
+    onSaveBridgeConfig: (url: String, token: String, enabled: Boolean) -> Unit,
+    onTestBridgeConnection: (url: String, token: String) -> Unit,
+    onRequestBridgePairingCode: (url: String, token: String, phoneNumber: String) -> Unit,
+    onSyncBridgeNow: () -> Unit,
     onSaveNotionToken: (String) -> Unit,
     onFetchNotionUsers: (String) -> Unit,
     onSelectNotionUser: (String, String, String) -> Unit,
@@ -104,13 +119,23 @@ fun SettingsScreen(
     onSaveGemini: (String, String, Boolean) -> Unit,
     onVerifyGeminiConnection: (String, String) -> Unit,
     onSetDefaultLeadMinutes: (Int) -> Unit,
+    onSetDailyBriefing: (enabled: Boolean, hour: Int, minute: Int) -> Unit,
     onToggleForegroundMonitoring: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val extended = ZamanNotThemeTokens.colors
 
     var waKeywordInput by remember { mutableStateOf("") }
     var showAddChatDialog by remember { mutableStateOf(false) }
+
+    var showBridgeSection by remember { mutableStateOf(settings.whatsAppBridgeEnabled) }
+    var bridgeUrlInput by remember(settings.whatsAppBridgeUrl) {
+        mutableStateOf(settings.whatsAppBridgeUrl.ifBlank { "http://127.0.0.1:8787" })
+    }
+    var bridgeTokenInput by remember(settings.whatsAppBridgeToken) { mutableStateOf(settings.whatsAppBridgeToken) }
+    var bridgeEnabledInput by remember(settings.whatsAppBridgeEnabled) { mutableStateOf(settings.whatsAppBridgeEnabled) }
+    var bridgePhoneInput by remember { mutableStateOf("") }
 
     var notionTokenInput by remember(settings.notionToken) { mutableStateOf(settings.notionToken) }
     var manualUserName by remember(settings.notionUserName) { mutableStateOf(settings.notionUserName) }
@@ -282,6 +307,231 @@ fun SettingsScreen(
                         }
                     ) {
                         Icon(Icons.Filled.Add, contentDescription = "Anahtar kelime ekle")
+                    }
+                }
+
+                HorizontalDivider(color = extended.subtleBorder)
+
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = extended.surfaceInset,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Sessiz ve arşivli sohbet ipucu: Sunucusuz kullanım için WhatsApp'ta Özel Bildirimler → Ton: Yok, Titreşim: Kapalı, Açılır pencere: Kapalı yapabilir veya arşivli sohbeti Paylaş / Sohbeti Dışa Aktar → ZamanNot ile son 48 saati taratabilirsin.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+
+                // Collapsible Read-Only Linked-Device Bridge for Archived & Muted Chats
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showBridgeSection = !showBridgeSection }
+                        .padding(vertical = 4.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Link,
+                            contentDescription = null,
+                            tint = if (settings.whatsAppBridgeEnabled) extended.meetingAccent else MaterialTheme.colorScheme.primary
+                        )
+                        Column {
+                            Text(
+                                text = "Arşivli & Sessiz Sohbetler (Bağlı Cihaz Köprüsü)",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (settings.whatsAppBridgeEnabled && settings.isBridgeConfigured) {
+                                    settings.whatsAppBridgeLastStatus.ifBlank { "Köprü aktif" }
+                                } else {
+                                    "Opsiyonel: Termux/Docker salt-okunur Baileys köprüsü"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (settings.whatsAppBridgeEnabled) extended.meetingAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Icon(
+                        imageVector = if (showBridgeSection) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = if (showBridgeSection) "Daralt" else "Genişlet"
+                    )
+                }
+
+                AnimatedVisibility(visible = showBridgeSection) {
+                    Column(
+                        modifier = Modifier.padding(top = 6.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Bu köprü yalnızca okuma yapar (mesaj göndermez, değiştirmez). Kurulum adımları repo içindeki whatsapp-bridge/README.md dosyasındadır.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Bağlı cihaz köprüsünü aktif et",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Switch(
+                                checked = bridgeEnabledInput,
+                                onCheckedChange = { bridgeEnabledInput = it }
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = bridgeUrlInput,
+                            onValueChange = { bridgeUrlInput = it },
+                            label = { Text("Köprü URL") },
+                            placeholder = { Text("http://127.0.0.1:8787") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        OutlinedTextField(
+                            value = bridgeTokenInput,
+                            onValueChange = { bridgeTokenInput = it },
+                            label = { Text("BRIDGE_TOKEN (Bearer)") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Button(
+                                onClick = {
+                                    onSaveBridgeConfig(bridgeUrlInput, bridgeTokenInput, bridgeEnabledInput)
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Kaydet")
+                            }
+                            OutlinedButton(
+                                onClick = { onTestBridgeConnection(bridgeUrlInput, bridgeTokenInput) },
+                                enabled = !isSyncingBridge,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                if (isSyncingBridge) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Text("Bağlantıyı Test Et")
+                                }
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = onSyncBridgeNow,
+                            enabled = !isSyncingBridge && settings.isBridgeConfigured,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Şimdi Eşitle")
+                        }
+
+                        if (bridgeStatusReport != null || settings.whatsAppBridgeLastStatus.isNotBlank()) {
+                            val isGood = bridgeStatusReport?.connected == true
+                            val statusText = bridgeStatusReport?.message ?: settings.whatsAppBridgeLastStatus
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (isGood) extended.meetingContainer.copy(alpha = 0.65f) else extended.surfaceInset,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = statusText,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (isGood) extended.onMeetingContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = extended.subtleBorder)
+
+                        Text(
+                            text = "WhatsApp Eşleştirme (8 Haneli Kod)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedTextField(
+                                value = bridgePhoneInput,
+                                onValueChange = { bridgePhoneInput = it },
+                                label = { Text("Ülke kodlu no (90555...)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilledTonalButton(
+                                onClick = {
+                                    onRequestBridgePairingCode(bridgeUrlInput, bridgeTokenInput, bridgePhoneInput)
+                                },
+                                enabled = !isSyncingBridge && bridgePhoneInput.filter { it.isDigit() }.length >= 10
+                            ) {
+                                Text("Kod Al")
+                            }
+                        }
+
+                        if (!bridgePairingCode.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = extended.personalContainer.copy(alpha = 0.7f),
+                                border = BorderStroke(1.dp, extended.personalAccent.copy(alpha = 0.5f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column {
+                                        Text(
+                                            text = "WhatsApp → Bağlı cihazlar → Telefon numarasıyla bağla",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = extended.onPersonalContainer
+                                        )
+                                        Text(
+                                            text = bridgePairingCode,
+                                            style = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Monospace),
+                                            fontWeight = FontWeight.Bold,
+                                            color = extended.onPersonalContainer
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = { clipboard.setText(AnnotatedString(bridgePairingCode)) }
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.ContentCopy,
+                                            contentDescription = "Kodu kopyala",
+                                            tint = extended.onPersonalContainer
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -673,6 +923,64 @@ fun SettingsScreen(
                             onClick = { onSetDefaultLeadMinutes(mins) },
                             label = { Text(label) }
                         )
+                    }
+                }
+
+                HorizontalDivider(color = extended.subtleBorder)
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Schedule,
+                            contentDescription = null,
+                            tint = extended.personalAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column {
+                            Text(
+                                text = "Sabah Özeti Bildirimi",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Her sabah bugünkü toplantıları ve yaklaşan Notion bitişlerini tek bildirimde özetler.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = settings.dailyBriefingEnabled,
+                        onCheckedChange = { enabled ->
+                            onSetDailyBriefing(enabled, settings.dailyBriefingHour, settings.dailyBriefingMinute)
+                        }
+                    )
+                }
+
+                if (settings.dailyBriefingEnabled) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            7 to 30,
+                            8 to 0,
+                            8 to 30,
+                            9 to 0
+                        ).forEach { (h, m) ->
+                            val label = "%02d:%02d".format(h, m)
+                            FilterChip(
+                                selected = settings.dailyBriefingHour == h && settings.dailyBriefingMinute == m,
+                                onClick = { onSetDailyBriefing(true, h, m) },
+                                label = { Text(label) }
+                            )
+                        }
                     }
                 }
             }

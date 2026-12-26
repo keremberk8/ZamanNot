@@ -29,7 +29,8 @@ class NotionSyncRepository(
     private val appPreferences: AppPreferences,
     private val geminiRestClient: GeminiRestClient,
     private val notificationHelper: NotificationHelper,
-    private val isNetworkAvailable: () -> Boolean
+    private val isNetworkAvailable: () -> Boolean,
+    private val onAfterSync: () -> Unit = {}
 ) {
     private val syncMutex = Mutex()
 
@@ -211,6 +212,7 @@ class NotionSyncRepository(
                 timestampMillis = now,
                 statusMessage = summaryMsg
             )
+            onAfterSync()
 
             NotionSyncOutcome(
                 success = true,

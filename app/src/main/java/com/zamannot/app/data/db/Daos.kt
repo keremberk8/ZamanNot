@@ -85,6 +85,9 @@ interface MeetingNoteDao {
     @Query("SELECT * FROM meeting_notes WHERE status = 'CONFIRMED' AND alarmSet = 1 AND alarmTimeMillis > :nowMillis")
     suspend fun getUpcomingAlarmedMeetings(nowMillis: Long): List<MeetingNoteEntity>
 
+    @Query("SELECT * FROM meeting_notes WHERE status = 'CONFIRMED' AND meetingTimeMillis IS NOT NULL AND meetingTimeMillis >= :nowMillis ORDER BY meetingTimeMillis ASC")
+    suspend fun getUpcomingConfirmed(nowMillis: Long): List<MeetingNoteEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(meeting: MeetingNoteEntity): Long
 
@@ -159,6 +162,9 @@ interface NotionTaskDao {
     )
     suspend fun getUpcomingDueUnreminded(nowMillis: Long, windowEndMillis: Long): List<NotionTaskEntity>
 
+    @Query("SELECT * FROM notion_tasks WHERE isCompleted = 0 AND dueTimeMillis IS NOT NULL ORDER BY dueTimeMillis ASC")
+    suspend fun getUncompletedWithDueDate(): List<NotionTaskEntity>
+
     @Query("DELETE FROM notion_tasks WHERE pageId = :pageId")
     suspend fun deleteById(pageId: String)
 }
@@ -200,6 +206,9 @@ interface AlarmDao {
 interface CalendarEventDao {
     @Query("SELECT * FROM calendar_events ORDER BY startTimeMillis ASC")
     fun observeAll(): Flow<List<CalendarEventEntity>>
+
+    @Query("SELECT * FROM calendar_events ORDER BY startTimeMillis ASC")
+    suspend fun getAllSync(): List<CalendarEventEntity>
 
     @Query("SELECT * FROM calendar_events WHERE id = :id LIMIT 1")
     suspend fun getById(id: Long): CalendarEventEntity?

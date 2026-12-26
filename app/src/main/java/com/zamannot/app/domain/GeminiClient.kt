@@ -444,6 +444,9 @@ class GeminiMeetingAnalyzer(
             "[$t] ${msg.sender}: ${msg.text}"
         }
 
+        val extractedMeetingUrl = messages.asReversed()
+            .firstNotNullOfOrNull { TurkishTextUtils.extractMeetingUrl(it.text) }
+
         return MeetingAnalysisResult(
             status = status,
             title = title,
@@ -462,7 +465,8 @@ class GeminiMeetingAnalyzer(
             sourceMessageTimeMillis = sourceMsg.timestampMillis,
             discussionTrail = trail,
             engine = AnalysisEngine.GEMINI_AI,
-            isReschedule = isReschedule
+            isReschedule = isReschedule,
+            meetingUrl = extractedMeetingUrl
         )
     }
 
