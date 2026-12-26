@@ -2,10 +2,13 @@
 
 ZamanNot, **çevrimdışı öncelikli WhatsApp toplantı/etkinlik takibi (normal, sessiz ve arşivli sohbetler)**, **uygulama içi gerçek alarm ve takvim**, ve **Notion görev + bitiş tarihi hatırlatıcıları** için geliştirilmiş yerli bir Android uygulamasıdır (Kotlin + Jetpack Compose + Material 3).
 
-## İmzalı Release APK İndirme (v2.1.0)
+## İndir: Zaman Note 3.0.0
 
-- **Direkt İndirme:** [ZamanNot-v2.1.0.apk](https://raw.githubusercontent.com/keremberk8/ZamanNot/apk-releases/ZamanNot-v2.1.0.apk)
-- **Sürüm Sayfası:** [GitHub Release v2.1.0](https://github.com/keremberk8/ZamanNot/releases/tag/v2.1.0)
+**[ZamanNote-v3.0.0.apk indir](https://raw.githubusercontent.com/keremberk8/ZamanNot/main/indir/ZamanNote-v3.0.0.apk)** (imzalı, 2.1 MB; gerçek telefonda henüz denenmedi)
+
+- **2.x yüklüyse önce kaldır:** imza anahtarı değişti. Kaldırınca uygulamadaki kayıtlar ve ayarlar silinir.
+- **Sessiz ve arşivli sohbetler** bildirim üretmediği için `whatsapp-bridge/README.md` içindeki köprü gerekir. Köprü resmi olmayan bir WhatsApp istemcisi kullanır; numaranın kısıtlanma riski vardır.
+- SHA-256: `a2a556989d31b0763e101f1bdd893046aa796fe14ddf79e797333eb4c8082431`
 
 ## v3.0.0: Uygulamanın asıl işi
 
@@ -20,7 +23,7 @@ Uygulamanın yeni adı **Zaman Note**; paket kimliği aynı kaldı. Ana ekran sa
 - **Bir sohbette birden çok plan.** Pazartesi sınav ve çarşamba toplantı ayrı tutulur; mesaj ilgili plana uygulanır.
 - **"Toplantı" demeden de anlar.** Gün/saat belli ortak planlar (maç, yemek, yolculuk, "yarın 8'de bizde"). Emin değilse **Kesin mi?** diye sorar.
 - **Saati belli olmayan gün** ("pazartesi sınav var", "ödev cumaya kadar") kaydedilir; akşam 20:00'de önceden hatırlatır.
-- Güncellemede mevcut kayıtlar korunur (veritabanı 3→4 geçişi). v3.0.0 henüz imzalı sürüm olarak yayınlanmadı; aşağıdaki indirme bağlantıları v2.1.0'dır.
+- Güncellemede mevcut kayıtlar korunur (veritabanı 3→4 geçişi).
 
 ## v2.1.0 Yenilikleri
 
@@ -67,7 +70,7 @@ Uygulamanın yeni adı **Zaman Note**; paket kimliği aynı kaldı. Ana ekran sa
 
 ## Telefonda Kurulum Adımları (Engel Çıkarsa)
 
-1. **Bilinmeyen Kaynaklar:** İnen `ZamanNot-v2.1.0.apk` dosyasına dokun → uyarı çıkarsa **Ayarlar → Bu kaynaktan izin ver** seçeneğini aç.
+1. **Bilinmeyen Kaynaklar:** İnen `ZamanNote-v3.0.0.apk` dosyasına dokun → uyarı çıkarsa **Ayarlar → Bu kaynaktan izin ver** seçeneğini aç.
 2. **Google Play Protect uyarısı çıkarsa:** **`Diğer ayrıntılar` → `Yine de yükle`** seçeneğine dokun.
 3. **Samsung (One UI 6+) ise:** `Ayarlar → Güvenlik ve Gizlilik → Otomatik Engelleyici` açıksa geçici olarak kapat, kurulum sonrası tekrar açabilirsin.
 4. **Bildirim Erişimi kilitli (gri) görünürse (Android 13/14/15 Kısıtlanmış Ayarlar):**
