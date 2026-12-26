@@ -8,7 +8,7 @@ ZamanNot, **çevrimdışı öncelikli WhatsApp toplantı/etkinlik takibi (normal
 
 - **2.x yüklüyse önce kaldır:** imza anahtarı değişti. Kaldırınca uygulamadaki kayıtlar ve ayarlar silinir.
 - **Sessiz ve arşivli sohbetler** bildirim üretmediği için `whatsapp-bridge/README.md` içindeki köprü gerekir. Köprü resmi olmayan bir WhatsApp istemcisi kullanır; numaranın kısıtlanma riski vardır.
-- SHA-256: `29cc7a4813f04f2b4fe3a9efd6dc1f603d61606d77a8fd38bb4f58d69362434a`
+- SHA-256: `7b2ed5b09b0d4aae5c7c5517376e831f12cb2a47f4892ac1a2fd25b19f898d8d`
 
 ## v3.0.0: Uygulamanın asıl işi
 
