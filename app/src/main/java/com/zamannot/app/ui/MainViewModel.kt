@@ -53,7 +53,11 @@ data class PermissionSnapshot(
     val fullScreenIntentGranted: Boolean = true,
     val ignoringBatteryOptimizations: Boolean = false,
     val isOnline: Boolean = false
-)
+) {
+    /** False while Android may silence, delay or drop a plan's alarm. */
+    val remindersReliable: Boolean
+        get() = postNotificationsGranted && exactAlarmGranted && fullScreenIntentGranted && ignoringBatteryOptimizations
+}
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as ZamanNotApplication
@@ -114,6 +118,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             container.meetingNoteDao.expirePastMeetings(now, now - 15 * 60_000L)
+            container.meetingNoteDao.expireStaleDiscussions(now - 48 * 3600_000L)
             // Restart live tracking if the OS stopped the service since the last launch
             val s = container.appPreferences.getSettings()
             if (s.foregroundMonitoringEnabled || (s.whatsAppBridgeEnabled && s.isBridgeConfigured)) {
@@ -180,13 +185,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             if (parsed.isEmpty()) {
-                emitMessage("Paylaşılan içerikte son 48 saate ait toplantı mesajı bulunamadı.")
+                emitMessage("Paylaşılan içerikte son 48 saate ait mesaj bulunamadı.")
                 return@launch
             }
             val result = container.meetingIngestionCoordinator.ingestImportedMessages(parsed)
             WidgetUpdater.refreshAll(app)
             emitMessage(
-                "${result.totalMessages} mesaj tarandı: ${result.confirmedCount} kesinleşen, ${result.discussingCount} tartışılan"
+                "${result.totalMessages} mesaj tarandı: ${result.confirmedCount} kesin, ${result.discussingCount} olası plan"
             )
         }
     }
@@ -238,7 +243,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 alarmDao = container.alarmDao,
                 meetingNoteDao = container.meetingNoteDao,
                 meeting = meeting,
-                leadMinutes = leadMinutes
+                requestedLeadMinutes = leadMinutes
             )
             emitMessage(result.methodDescription)
         }
@@ -247,62 +252,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun updateMeetingNoteText(meetingId: Long, newText: String) {
         viewModelScope.launch {
             container.meetingNoteDao.updateNoteText(meetingId, newText.trim(), System.currentTimeMillis())
-            emitMessage("Toplantı notu kaydedildi.")
+            emitMessage("Not kaydedildi.")
         }
     }
 
     fun manuallyConfirmDiscussingMeeting(meeting: MeetingNoteEntity, candidateLabel: String) {
         viewModelScope.launch {
-            // Keeps the day of labels like "29 Ara 15:00"; the fallback only knows bare clock times
-            val parsedMillis = container.offlineAnalyzer.parseCandidateLabelMillis(candidateLabel)
-                ?: parseCandidateLabelManual(candidateLabel)
-            if (parsedMillis == null) {
-                emitMessage("Saat '$candidateLabel' çözümlenemedi.")
+            val plan = container.meetingIngestionCoordinator.confirmCandidate(meeting.id, candidateLabel)
+            val planMillis = plan?.meetingTimeMillis
+            if (planMillis == null) {
+                emitMessage("$candidateLabel geçmiş ya da anlaşılmayan bir saat.")
                 return@launch
             }
-            val now = System.currentTimeMillis()
-            val formatted = Instant.ofEpochMilli(parsedMillis).atZone(zoneId)
-                .format(DateTimeFormatter.ofPattern("d MMM HH:mm", TurkishTextUtils.TR_LOCALE))
-            val updated = meeting.copy(
-                status = MeetingStatus.CONFIRMED.name,
-                meetingTimeMillis = parsedMillis,
-                noteText = "${meeting.groupDisplayName} · ${meeting.title} — $formatted (elle onaylandı)",
-                updatedAtMillis = now
-            )
-            container.meetingNoteDao.update(updated)
-            WidgetUpdater.refreshAll(app)
-            emitMessage("Toplantı $formatted olarak kesinleştirildi.")
+            val whenText = TurkishTextUtils.formatPlanWhen(planMillis, false, System.currentTimeMillis(), zoneId)
+            emitMessage("${plan.title}: $whenText" + if (plan.alarmSet) " · alarm kuruldu" else "")
         }
     }
 
-    private fun parseCandidateLabelManual(label: String): Long? {
-        val nowZdt = Instant.now().atZone(zoneId)
-        val hhmm = Regex("""(\d{1,2})[:.](\d{2})""").find(label) ?: return null
-        val hour = hhmm.groupValues[1].toIntOrNull() ?: return null
-        val minute = hhmm.groupValues[2].toIntOrNull() ?: return null
-        var candidate = nowZdt.toLocalDate()
-            .atTime(LocalTime.of(hour.coerceIn(0, 23), minute.coerceIn(0, 59)))
-            .atZone(zoneId)
-        if (candidate.isBefore(nowZdt)) {
-            candidate = candidate.plusDays(1)
-        }
-        return candidate.toInstant().toEpochMilli()
-    }
-
-    fun deleteMeeting(meetingId: Long) {
+    fun removeMeetingAlarm(meeting: MeetingNoteEntity) {
         viewModelScope.launch {
-            container.alarmDao.getBySource(AlarmScheduler.SOURCE_MEETING, meetingId.toString())?.let { linked ->
+            container.alarmDao.getBySource(AlarmScheduler.SOURCE_MEETING, meeting.id.toString())?.let { linked ->
                 AlarmScheduler.deleteAlarm(
                     context = app,
                     alarmDao = container.alarmDao,
                     alarmId = linked.id,
-                    meetingNoteDao = container.meetingNoteDao,
-                    notionTaskDao = container.notionTaskDao
+                    meetingNoteDao = container.meetingNoteDao
                 )
             }
-            container.meetingNoteDao.deleteById(meetingId)
             WidgetUpdater.refreshAll(app)
-            emitMessage("Kayıt silindi.")
+            emitMessage("Alarm kaldırıldı, plan duruyor.")
+        }
+    }
+
+    fun deleteMeeting(meetingId: Long) {
+        viewModelScope.launch {
+            container.meetingIngestionCoordinator.dismissPlan(meetingId)
+            emitMessage("Plan silindi.")
         }
     }
 
@@ -693,6 +678,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setDefaultAlarmLeadMinutes(minutes: Int) {
         viewModelScope.launch {
             container.appPreferences.setDefaultAlarmLeadMinutes(minutes)
+        }
+    }
+
+    fun setAutoReminderEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            container.appPreferences.setAutoReminderEnabled(enabled)
         }
     }
 

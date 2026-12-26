@@ -12,6 +12,7 @@ class OfflineTurkishMeetingAnalyzer(
     private val zoneId: ZoneId = ZoneId.systemDefault()
 ) {
     private val displayTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", TurkishTextUtils.TR_LOCALE)
+    private val displayDateFormatter = DateTimeFormatter.ofPattern("d MMMM EEEE", TurkishTextUtils.TR_LOCALE)
     private val displayDateTimeFormatter = DateTimeFormatter.ofPattern("d MMM HH:mm", TurkishTextUtils.TR_LOCALE)
 
     private val meetingKeywords = listOf(
@@ -37,6 +38,57 @@ class OfflineTurkishMeetingAnalyzer(
         "ders", "etut", "etkinlik", "seminer", "webinar", "workshop", "atolye", "yayin",
         "sinav", "vize", "final", "quiz", "odev", "teslim", "deadline",
         "mulakat", "staj", "randevu", "hali saha", "hackathon"
+    )
+
+    // Everyday activities. Far too common in chat to count on their own ("yemek yedin mi?"), so they only
+    // describe a plan when the same message also gives a day and a clock time.
+    private val activityTitles = listOf(
+        "mac(?:a|i|ta|imiz|imiza|lar|lara)?" to "Maç",
+        "antrenman[a-z]*|idman[a-z]*" to "Antrenman",
+        "kahvalti[a-z]*" to "Kahvaltı",
+        "yemek|yemeg[a-z]*|yemekte" to "Yemek",
+        "iftar[a-z]*" to "İftar",
+        "kahve|kahveye|kahvede" to "Kahve",
+        "mangal[a-z]*" to "Mangal",
+        "piknik|piknig[a-z]*" to "Piknik",
+        "sinema[a-z]*" to "Sinema",
+        "tiyatro[a-z]*" to "Tiyatro",
+        "konser[a-z]*" to "Konser",
+        "parti|partisi|partiye" to "Parti",
+        "dogum gun[a-z]*" to "Doğum Günü",
+        "dugun[a-z]*" to "Düğün",
+        "ucus[a-z]*|ucak|ucag[a-z]*" to "Uçuş",
+        "otobus[a-z]*" to "Otobüs",
+        "tren|treni|trene" to "Tren",
+        "doktor[a-z]*|muayene[a-z]*|disci[a-z]*" to "Doktor",
+        "kuafor[a-z]*|berber[a-z]*" to "Kuaför",
+        "kurs|kursu|kursa" to "Kurs",
+        "nobet[a-z]*|vardiya[a-z]*" to "Nöbet",
+        "gezi|geziye|gezisi" to "Gezi"
+    ).map { (pattern, title) -> Regex("(?<![a-z])(?:$pattern)(?![a-z])") to title }
+
+    /** Shared-plan wording: "gidiyoruz", "çıkalım", "bizde", "seni alırım"... (matched on folded text) */
+    private val sharedPlanRegex = Regex(
+        """[iu]yoruz(?![a-z])|[a-z]{2,}[ae]lim(?![a-z])|[ae]cagiz(?![a-z])|[iu]c[ae]z(?![a-z])|""" +
+            """(?<![a-z])(?:bizde|bize|sizde|size|bende|bana|sende|sana|gelin|gelsene|geliyorum|gelirim|gelecegim|gelicem|hazir ol[a-z]*|bekliyorum|ugra[a-z]*|seni al[a-z]*)(?![a-z])"""
+    )
+
+    /** "5'te çıkıyorum", "8'de evdeyim": the sender's own day, not something agreed with the chat. */
+    private val personalStatementRegex = Regex(
+        """[iu]yorum(?![a-z])|[ae]ca[gm][iu]?m?(?![a-z])|[iu]c[ae]m(?![a-z])|(?<![a-z])[a-z]{2,}[iuae]r[iu]m(?![a-z])|[dt][ae]y[iu]m(?![a-z])"""
+    )
+    private val sharedFirstPersonRegex =
+        Regex("""(?<![a-z])(?:gel(?:iyorum|irim|ecegim|icem)|bekliyorum|at(?:iyorum|acagim|icam|arim)|al(?:irim|acagim|icam)|yar[iu]m)(?![a-z])""")
+    private val finishedVerbRegex = Regex("""(?<![a-z])(?!(?:hadi|haydi|simdi|yedi|alti|kendi|adi)(?![a-z]))[a-z]{2,}[dt][iu](?:m|k|n|niz|ler|lar)?(?![a-z])""")
+
+    /** Titles that say nothing about which plan is meant. */
+    private val genericTitles = setOf(
+        "Toplantı", "Görüşme", "Buluşma", "Zoom Toplantısı", "Meet Toplantısı", "Discord Görüşmesi", "Teams Toplantısı"
+    )
+    private val meetingFamilyTitles = genericTitles +
+        setOf("Proje Toplantısı", "Sunum Toplantısı", "Sprint Toplantısı", "Daily Toplantısı")
+    private val dayBoundTitles = setOf(
+        "Vize / Sınav", "Ödev Teslimi", "Mülakat", "Randevu", "Hackathon", "Konferans", "Webinar", "Seminer"
     )
 
     private val pastTenseMarkers = listOf(
@@ -254,7 +306,12 @@ class OfflineTurkishMeetingAnalyzer(
         val hasTimeQuestionWithDateOrPeriod = hasExplicitScheduleTimeQuestion(latestLower) &&
             (parsedDate != null || detectPeriodHint(latestLower) != PeriodHint.NONE || recentHasMeetingWord || activeMeeting != null)
 
-        val hasMeetingContext = latestHasMeetingWord || recentHasMeetingWord || activeMeeting != null || hasTimeQuestionWithDateOrPeriod
+        // Extract times from latest message
+        val parsedTimes = extractTimes(latestLower, parsedDate?.date ?: activeMeeting?.let { planDate(it) }, sentZdt)
+        val everydayPlan = !latestHasMeetingWord && isEverydayPlan(latestLower, parsedDate, parsedTimes, sentZdt)
+
+        val hasMeetingContext = latestHasMeetingWord || recentHasMeetingWord || activeMeeting != null ||
+            hasTimeQuestionWithDateOrPeriod || everydayPlan
         if (!hasMeetingContext) return null
 
         // Check past tense rejection on latest message
@@ -262,17 +319,18 @@ class OfflineTurkishMeetingAnalyzer(
             return null
         }
 
-        // Extract times from latest message
-        val parsedTimes = extractTimes(latestLower, parsedDate?.date, sentZdt)
-
         val isCancel = hasCancellationIntent(latestLower)
         val isQuestion = isDiscussionOrQuestion(latestLower)
         val isConfirm = hasConfirmationIntent(latestLower)
         val isReschedule = hasRescheduleIntent(latestLower)
 
         val matchedKeyword = latestMatchedCustom ?: recentMatchedCustom
-        val title = inferMeetingTitle(latest.text, activeMeeting, recentContextMessages, customKeywords)
-        val existingCandidates = activeMeeting?.candidateTimes?.toMutableList() ?: mutableListOf()
+        if (isPersonalStatement(latestLower) && !latestHasMeetingWord && !isReschedule && !isQuestion) return null
+
+        val activityTitle = if (everydayPlan) activityTitleOf(latestLower) else null
+        val title = inferMeetingTitle(latest.text, activeMeeting, recentContextMessages, customKeywords, everydayPlan, activityTitle)
+        // The time a confirmed plan already has is not one of the options being discussed
+        val existingCandidates = activeMeeting?.takeIf { it.status == MeetingStatus.DISCUSSING }?.candidateTimes.orEmpty()
         val extractedMeetingUrl = recentContextMessages.asReversed()
             .firstNotNullOfOrNull { TurkishTextUtils.extractMeetingUrl(it.text) }
 
@@ -300,7 +358,8 @@ class OfflineTurkishMeetingAnalyzer(
                     engine = AnalysisEngine.OFFLINE_NLP,
                     isReschedule = movedMillis != currentMillis,
                     matchedKeyword = matchedKeyword,
-                    meetingUrl = extractedMeetingUrl
+                    meetingUrl = extractedMeetingUrl,
+                    isAllDay = activeMeeting.isAllDay
                 )
             }
         }
@@ -323,15 +382,21 @@ class OfflineTurkishMeetingAnalyzer(
             )
         }
 
-        // 2. If latest message has multiple candidate times OR question/negotiation phrasing
-        if (parsedTimes.size >= 2 || (isQuestion && (parsedTimes.isNotEmpty() || latestHasMeetingWord || hasTimeQuestionWithDateOrPeriod || activeMeeting != null))) {
-            val newCandidateLabels = parsedTimes.map { formatCandidateLabel(it, parsedDate, sentZdt, nowZdt) }
+        // 2. If latest message has multiple candidate times OR question/negotiation phrasing.
+        // A question without a time only opens a discussion when it asks about scheduling and nothing is
+        // agreed yet; "kim geliyor?" after a decision must not reopen it.
+        val opensDiscussion = activeMeeting == null &&
+            (hasTimeQuestionWithDateOrPeriod || (latestHasMeetingWord && isScheduleQuestion(latestLower)))
+        if (parsedTimes.isEmpty() && isQuestion && !opensDiscussion) return null
+        if (parsedTimes.size >= 2 || isQuestion) {
+            val newCandidateLabels = parsedTimes.map {
+                val date = parsedDate ?: inferInheritedDate(it, activeMeeting, recentContextMessages, nowZdt)
+                formatCandidateLabel(it, date, sentZdt, nowZdt)
+            }
             val mergedCandidates = (existingCandidates + newCandidateLabels)
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .distinct()
-
-            if (mergedCandidates.isEmpty() && !latestHasMeetingWord && !hasTimeQuestionWithDateOrPeriod) return null
 
             return MeetingAnalysisResult(
                 status = MeetingStatus.DISCUSSING,
@@ -354,7 +419,9 @@ class OfflineTurkishMeetingAnalyzer(
         }
 
         // 3. Reschedule of an existing confirmed meeting
-        if (activeMeeting?.status == MeetingStatus.CONFIRMED && parsedTimes.size == 1 && (isReschedule || isConfirm || latestHasMeetingWord)) {
+        if (activeMeeting?.status == MeetingStatus.CONFIRMED && parsedTimes.size == 1 &&
+            (isReschedule || isConfirm || latestHasMeetingWord || activeMeeting.isAllDay)
+        ) {
             val effectiveDate = parsedDate ?: inferInheritedDate(parsedTimes.first(), activeMeeting, recentContextMessages, nowZdt)
             val resolved = resolveFutureDateTime(parsedTimes.first(), effectiveDate, sentZdt, nowZdt)
             if (resolved != null) {
@@ -376,7 +443,7 @@ class OfflineTurkishMeetingAnalyzer(
                     sourceMessageTimeMillis = latest.timestampMillis,
                     discussionTrail = buildTrail(recentContextMessages),
                     engine = AnalysisEngine.OFFLINE_NLP,
-                    isReschedule = timeChanged,
+                    isReschedule = timeChanged && !activeMeeting.isAllDay,
                     matchedKeyword = matchedKeyword,
                     meetingUrl = extractedMeetingUrl
                 )
@@ -390,7 +457,7 @@ class OfflineTurkishMeetingAnalyzer(
             val formattedTime = resolved.format(displayTimeFormatter)
             val formattedDateTime = resolved.format(displayDateTimeFormatter)
 
-            val strongAnnouncement = latestHasMeetingWord || isConfirm || isReschedule ||
+            val strongAnnouncement = latestHasMeetingWord || isConfirm || isReschedule || activityTitle != null ||
                 activeMeeting?.status == MeetingStatus.DISCUSSING ||
                 Regex("""(?<![a-zçğıöşü])(var|oluyor|yapılacak|yapilacak|başlıyor|basliyor|kuruluyor|açılıyor|aciliyor|atacağım|atacagim)(?![a-zçğıöşü])""")
                     .containsMatchIn(latestLower)
@@ -418,9 +485,22 @@ class OfflineTurkishMeetingAnalyzer(
                     matchedKeyword = matchedKeyword,
                     meetingUrl = extractedMeetingUrl
                 )
+            } else if (activeMeeting?.status == MeetingStatus.CONFIRMED) {
+                // A bare hour in the chat of an agreed plan ("8'de yemek yeriz") says nothing about that plan
+                return null
             } else {
                 // Single bare time without clear confirmation word -> mark as discussing so we never prematurely fire alarm
-                val merged = (existingCandidates + formatCandidateLabel(parsedTimes.first(), effectiveDate, sentZdt, nowZdt)).distinct()
+                // Borrowed context is not enough: an earlier message must actually have asked for a time
+                val wasAsked = recentContextMessages.dropLast(1).map { prepareText(it.text) }
+                    .any { hasBuiltInMeetingKeyword(it) && isDiscussionOrQuestion(it) }
+                if (activeMeeting == null && !everydayPlan && !wasAsked) return null
+
+                val time = parsedTimes.first()
+                // "yarın 8'de bizde" can be either half of the day, so offer both
+                val bothHalves = everydayPlan && time.hour in 7..9 && ':' !in time.rawSnippet &&
+                    detectPeriodHint(latestLower) == PeriodHint.NONE
+                val times = if (bothHalves) listOf(time, time.copy(hour = time.hour + 12)) else listOf(time)
+                val merged = (existingCandidates + times.map { formatCandidateLabel(it, effectiveDate, sentZdt, nowZdt) }).distinct()
                 return MeetingAnalysisResult(
                     status = MeetingStatus.DISCUSSING,
                     title = title,
@@ -438,8 +518,12 @@ class OfflineTurkishMeetingAnalyzer(
             }
         }
 
-        // 5. Confirmation word without repeating the time while a meeting is DISCUSSING
-        if (isConfirm && !isQuestion && parsedTimes.isEmpty() && activeMeeting?.status == MeetingStatus.DISCUSSING) {
+        // 5. Confirmation word without repeating the time while a meeting is DISCUSSING.
+        // Hours later a lone "tamam" answers something else.
+        val discussionIsFresh = activeMeeting?.lastActivityMillis?.let { latest.timestampMillis - it <= 6 * 3600_000L } ?: true
+        if (isConfirm && !isQuestion && parsedTimes.isEmpty() && discussionIsFresh &&
+            activeMeeting?.status == MeetingStatus.DISCUSSING
+        ) {
             val candidateToConfirm = pickBestCandidateToConfirm(activeMeeting, recentContextMessages, nowZdt)
             if (candidateToConfirm != null) {
                 val formattedDateTime = candidateToConfirm.format(displayDateTimeFormatter)
@@ -461,7 +545,115 @@ class OfflineTurkishMeetingAnalyzer(
             }
         }
 
+        // 6. A day without a clock time ("yarın sınav var", "ödev cumaya kadar") is still worth remembering
+        val nothingAgreedYet = activeMeeting == null ||
+            (activeMeeting.status == MeetingStatus.DISCUSSING && activeMeeting.candidateTimes.isEmpty())
+        if (parsedDate != null && parsedTimes.isEmpty() && latestHasMeetingWord && nothingAgreedYet &&
+            !isCancel && !isQuestion && isDayAnnouncement(latestLower, title)
+        ) {
+            val endOfDay = parsedDate.date.atTime(LocalTime.of(23, 59)).atZone(zoneId)
+            if (endOfDay.isBefore(nowZdt)) return null
+            return MeetingAnalysisResult(
+                status = MeetingStatus.CONFIRMED,
+                title = title,
+                candidateTimes = emptyList(),
+                confirmedTimeMillis = endOfDay.toInstant().toEpochMilli(),
+                noteSummary = "$groupDisplayName · $title — ${endOfDay.format(displayDateFormatter)} (saat belirtilmedi)",
+                sourceSender = latest.sender,
+                sourceMessageText = latest.text,
+                sourceMessageTimeMillis = latest.timestampMillis,
+                discussionTrail = buildTrail(recentContextMessages),
+                engine = AnalysisEngine.OFFLINE_NLP,
+                matchedKeyword = matchedKeyword,
+                meetingUrl = extractedMeetingUrl,
+                isAllDay = true
+            )
+        }
+
         return null
+    }
+
+    /**
+     * Picks which of a chat's open plans [message] talks about, or null when it announces a new one.
+     * [plans] must be ordered most recently updated first.
+     */
+    fun selectRelatedPlan(
+        message: AnalyzerMessage,
+        plans: List<ActiveMeetingContext>,
+        nowMillis: Long = System.currentTimeMillis(),
+        customKeywords: Set<String> = emptySet()
+    ): ActiveMeetingContext? {
+        if (plans.isEmpty()) return null
+        val lower = prepareText(message.text)
+        val sentZdt = sentAt(message, nowMillis)
+        val date = parseDate(lower, sentZdt.toLocalDate())
+        val times = extractTimes(lower, date?.date, sentZdt)
+        val topic = topicTitleOf(message.text, customKeywords)
+            ?: activityTitleOf(lower).takeIf { isEverydayPlan(lower, date, times, sentZdt) }
+
+        val pool = if (topic == null) plans else plans.filter { titlesCompatible(topic, it.title) }
+        if (pool.isEmpty()) return null
+        val open = pool.firstOrNull { it.status == MeetingStatus.DISCUSSING }
+
+        if (date != null) {
+            val sameDay = pool.firstOrNull { planDate(it) == date.date }
+            return when {
+                sameDay != null -> sameDay
+                hasRescheduleIntent(lower) && !isDiscussionOrQuestion(lower) -> pool.first()
+                else -> open
+            }
+        }
+        if (hasCancellationIntent(lower)) {
+            return open ?: pool.minByOrNull { it.meetingTimeMillis ?: Long.MAX_VALUE }
+        }
+        if (times.isEmpty() && hasConfirmationIntent(lower)) return open ?: pool.first()
+        return pool.first()
+    }
+
+    private fun planDate(plan: ActiveMeetingContext): LocalDate? =
+        plan.meetingTimeMillis?.let { Instant.ofEpochMilli(it).atZone(zoneId).toLocalDate() }
+
+    private fun titlesCompatible(a: String, b: String): Boolean = a == b || a == PLAN_TITLE || b == PLAN_TITLE ||
+        (a in meetingFamilyTitles && b in meetingFamilyTitles && (a in genericTitles || b in genericTitles))
+
+    private fun activityTitleOf(lowerText: String): String? {
+        val folded = TurkishTextUtils.asciiFoldTr(lowerText)
+        return activityTitles.firstOrNull { it.first.containsMatchIn(folded) }?.second
+    }
+
+    /** A plan told without any meeting word: "yarın 8'de bizde", "akşam 9'da maç var". */
+    private fun isEverydayPlan(
+        lowerText: String,
+        date: DateRef?,
+        times: List<ParsedTime>,
+        sentZdt: ZonedDateTime
+    ): Boolean {
+        if (times.isEmpty() || lowerText.length > 240) return false
+        if (date == null && detectPeriodHint(lowerText) == PeriodHint.NONE) return false
+        if (isPersonalStatement(lowerText)) return false
+        val folded = TurkishTextUtils.asciiFoldTr(lowerText)
+        val today = sentZdt.toLocalDate()
+        if ((date == null || date.date == today) && finishedVerbRegex.containsMatchIn(folded)) return false
+        return activityTitleOf(lowerText) != null || sharedPlanRegex.containsMatchIn(folded)
+    }
+
+    private fun isPersonalStatement(lowerText: String): Boolean {
+        val folded = TurkishTextUtils.asciiFoldTr(lowerText)
+        return personalStatementRegex.containsMatchIn(folded) && !sharedFirstPersonRegex.containsMatchIn(folded)
+    }
+
+    private fun isScheduleQuestion(lowerText: String): Boolean = Regex(
+        """(?<![a-z])(?:(?:var|olacak|olucak|yapalim|yapsak|yapiyor|toplaniyor|bulusuyor|bulusalim|toplanalim|musait|uygun) ?m[iu]|ne zaman|kacta|kaca|saat kac|hangi (?:gun|saat))"""
+    ).containsMatchIn(TurkishTextUtils.asciiFoldTr(lowerText))
+
+    private fun isDayAnnouncement(lowerText: String, title: String): Boolean {
+        val folded = TurkishTextUtils.asciiFoldTr(lowerText)
+        if (Regex("""(?<![a-z])(?:yok|calis[a-z]*|degil)(?![a-z])""").containsMatchIn(folded)) return false
+        if (isPersonalStatement(lowerText)) return false
+        val announced = Regex(
+            """(?<![a-z])(?:var|kadar|son gun[a-z]*|olacak|yapilacak|basliyor|yapiyoruz|toplaniyoruz|bulusuyoruz)(?![a-z])"""
+        ).containsMatchIn(folded)
+        return announced || (title in dayBoundTitles && folded.trim().split(Regex("""\s+""")).size <= 8)
     }
 
     /** Resolves a stored candidate label such as "21:00" or "29 Ara 15:00"; null when it cannot be a future time. */
@@ -597,7 +789,7 @@ class OfflineTurkishMeetingAnalyzer(
         val folded = TurkishTextUtils.asciiFoldTr(lowerText)
         if (discussionKeywords.any { folded.contains(TurkishTextUtils.asciiFoldTr(it)) }) return true
         // Standalone Turkish question particles "mı / mi / mu / mü"
-        return Regex("""(?<![a-zçğıöşü])(mı|mi|mu|mü)(?![a-zçğıöşü])""").containsMatchIn(lowerText)
+        return Regex("""(?<![a-zçğıöşü])m[ıiuü](?:s[ıiuü]n(?:[ıiuü]z)?|y[ıiuü][mz])?(?![a-zçğıöşü])""").containsMatchIn(lowerText)
     }
 
     private fun hasConfirmationIntent(lowerText: String): Boolean {
@@ -973,11 +1165,14 @@ class OfflineTurkishMeetingAnalyzer(
             }
         }
 
-        // 3. If active discussion exists, check recent prior messages for an explicit future date
-        if (activeMeeting?.status == MeetingStatus.DISCUSSING) {
+        // 3. While nothing is agreed, an earlier message may already have named the day
+        // ("yarın toplantı yapalım" ... "8'de olsun")
+        if (activeMeeting?.status != MeetingStatus.CONFIRMED) {
             for (msg in recentMessages.dropLast(1).asReversed()) {
+                val lower = prepareText(msg.text)
+                if (activeMeeting == null && !hasBuiltInMeetingKeyword(lower)) continue
                 val sent = sentAt(msg, nowZdt.toInstant().toEpochMilli())
-                val priorDate = parseDate(prepareText(msg.text), sent.toLocalDate())
+                val priorDate = parseDate(lower, sent.toLocalDate())
                 if (priorDate != null && !priorDate.date.isBefore(today)) {
                     return priorDate
                 }
@@ -1061,67 +1256,68 @@ class OfflineTurkishMeetingAnalyzer(
         latestText: String,
         activeMeeting: ActiveMeetingContext?,
         recentMessages: List<AnalyzerMessage>,
-        customKeywords: Set<String>
+        customKeywords: Set<String>,
+        everydayPlan: Boolean,
+        activityTitle: String?
     ): String {
-        if (activeMeeting != null && activeMeeting.title.isNotBlank() && activeMeeting.title != "Toplantı") {
+        if (activeMeeting != null && activeMeeting.title.isNotBlank() &&
+            activeMeeting.title != DEFAULT_TITLE && activeMeeting.title != PLAN_TITLE
+        ) {
             return activeMeeting.title
         }
+        return topicTitleOf(latestText, customKeywords)
+            ?: activityTitle
+            ?: recentMessages.asReversed().firstNotNullOfOrNull { topicTitleOf(it.text, customKeywords) }
+            ?: activeMeeting?.title?.takeIf { it.isNotBlank() }
+            ?: if (everydayPlan) PLAN_TITLE else DEFAULT_TITLE
+    }
 
-        val texts = listOf(latestText) + recentMessages.asReversed().map { it.text }
+    /** What a single message is about, or null when it names no topic. */
+    private fun topicTitleOf(text: String, customKeywords: Set<String>): String? {
+        val lowerText = TurkishTextUtils.lowercaseTr(text)
+        val foldedText = TurkishTextUtils.asciiFoldTr(lowerText)
 
         // 1. Prefer specific custom keywords (e.g. "halı saha" -> "Halı Saha", "sınav" -> "Sınav")
-        val specificCustomKeywords = customKeywords
+        customKeywords
             .map { it.trim() }
             .filter { kw ->
                 val folded = TurkishTextUtils.asciiFoldTr(kw)
                 folded.isNotEmpty() && folded !in builtInTitleKeywords
             }
             .sortedByDescending { it.length }
-
-        if (specificCustomKeywords.isNotEmpty()) {
-            for (text in texts) {
-                val lower = TurkishTextUtils.lowercaseTr(text)
-                val folded = TurkishTextUtils.asciiFoldTr(lower)
-                for (kw in specificCustomKeywords) {
-                    if (matchesSingleCustomKeyword(text, lower, folded, kw)) {
-                        return TurkishTextUtils.capitalizeTitleTr(kw)
-                    }
-                }
-            }
-        }
+            .firstOrNull { matchesSingleCustomKeyword(text, lowerText, foldedText, it) }
+            ?.let { return TurkishTextUtils.capitalizeTitleTr(it) }
 
         // 2. Built-in rich titles
-        for (text in texts) {
-            val lower = TurkishTextUtils.asciiFoldTr(text)
-            when {
-                lower.contains("mulakat") -> return "Mülakat"
-                lower.contains("odev") || lower.contains("teslim") || lower.contains("deadline") -> return "Ödev Teslimi"
-                lower.contains("vize") || lower.contains("sinav") || lower.contains("quiz") || Regex("""(?<![a-z0-9])final(?!ly)""").containsMatchIn(lower) -> return "Vize / Sınav"
-                lower.contains("hali saha") || lower.contains("halisaha") -> return "Halı Saha"
-                lower.contains("randevu") -> return "Randevu"
-                lower.contains("staj") -> return "Staj Görüşmesi"
-                lower.contains("hackathon") -> return "Hackathon"
-                lower.contains("webinar") -> return "Webinar"
-                lower.contains("konferans") -> return "Konferans"
-                lower.contains("sunum") -> return "Sunum Toplantısı"
-                lower.contains("proje") -> return "Proje Toplantısı"
-                lower.contains("sprint") -> return "Sprint Toplantısı"
-                lower.contains("daily") || lower.contains("standup") -> return "Daily Toplantısı"
-                lower.contains("zoom") -> return "Zoom Toplantısı"
-                lower.contains("discord") -> return "Discord Görüşmesi"
-                lower.contains("google meet") || lower.contains("meet") -> return "Meet Toplantısı"
-                lower.contains("teams") -> return "Teams Toplantısı"
-                lower.contains("ders") || lower.contains("etut") -> return "Ders / Etüt"
-                lower.contains("etkinlik") -> return "Etkinlik"
-                lower.contains("seminer") -> return "Seminer"
-                lower.contains("workshop") || lower.contains("atolye") -> return "Atölye / Workshop"
-                lower.contains("yayin") -> return "Yayın"
-                lower.contains("bulusma") || lower.contains("bulusuyoruz") || lower.contains("bulusalim") -> return "Buluşma"
-                lower.contains("toplanti") || lower.contains("toplanalim") || lower.contains("toplaniyoruz") -> return "Toplantı"
-                lower.contains("gorusme") || lower.contains("gorusuruz") || lower.contains("goruselim") -> return "Görüşme"
-            }
+        val lower = foldedText
+        when {
+            lower.contains("mulakat") -> return "Mülakat"
+            lower.contains("odev") || lower.contains("teslim") || lower.contains("deadline") -> return "Ödev Teslimi"
+            lower.contains("vize") || lower.contains("sinav") || lower.contains("quiz") || Regex("""(?<![a-z0-9])final(?!ly)""").containsMatchIn(lower) -> return "Vize / Sınav"
+            lower.contains("hali saha") || lower.contains("halisaha") -> return "Halı Saha"
+            lower.contains("randevu") -> return "Randevu"
+            lower.contains("staj") -> return "Staj Görüşmesi"
+            lower.contains("hackathon") -> return "Hackathon"
+            lower.contains("webinar") -> return "Webinar"
+            lower.contains("konferans") -> return "Konferans"
+            lower.contains("sunum") -> return "Sunum Toplantısı"
+            lower.contains("proje") -> return "Proje Toplantısı"
+            lower.contains("sprint") -> return "Sprint Toplantısı"
+            lower.contains("daily") || lower.contains("standup") -> return "Daily Toplantısı"
+            lower.contains("zoom") -> return "Zoom Toplantısı"
+            lower.contains("discord") -> return "Discord Görüşmesi"
+            lower.contains("google meet") || lower.contains("meet") -> return "Meet Toplantısı"
+            lower.contains("teams") -> return "Teams Toplantısı"
+            lower.contains("ders") || lower.contains("etut") -> return "Ders / Etüt"
+            lower.contains("etkinlik") -> return "Etkinlik"
+            lower.contains("seminer") -> return "Seminer"
+            lower.contains("workshop") || lower.contains("atolye") -> return "Atölye / Workshop"
+            lower.contains("yayin") -> return "Yayın"
+            lower.contains("bulusma") || lower.contains("bulusuyoruz") || lower.contains("bulusalim") -> return "Buluşma"
+            lower.contains("toplanti") || lower.contains("toplanalim") || lower.contains("toplaniyoruz") -> return "Toplantı"
+            lower.contains("gorusme") || lower.contains("gorusuruz") || lower.contains("goruselim") -> return "Görüşme"
         }
-        return "Toplantı"
+        return null
     }
 
     private fun buildTrail(messages: List<AnalyzerMessage>): List<String> {
@@ -1130,5 +1326,11 @@ class OfflineTurkishMeetingAnalyzer(
             "[$timeStr] ${msg.sender}: ${msg.text}"
         }
     }
-}
 
+    companion object {
+        private const val DEFAULT_TITLE = "Toplantı"
+
+        /** Title of a plan whose subject was never named ("yarın 8'de bizde"). */
+        private const val PLAN_TITLE = "Plan"
+    }
+}

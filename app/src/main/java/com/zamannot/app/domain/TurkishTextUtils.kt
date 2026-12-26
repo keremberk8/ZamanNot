@@ -187,6 +187,23 @@ object TurkishTextUtils {
         return Instant.ofEpochMilli(millis).atZone(zoneId).format(DATE_FULL_FORMATTER)
     }
 
+    /** "Bugün 20:00", "Yarın 20:00", "28 Ara Pazartesi 14:00"; a day-only plan never shows an invented hour. */
+    fun formatPlanWhen(
+        planMillis: Long,
+        isAllDay: Boolean,
+        nowMillis: Long,
+        zoneId: ZoneId = DEFAULT_ZONE_ID
+    ): String {
+        val plan = Instant.ofEpochMilli(planMillis).atZone(zoneId)
+        val today = Instant.ofEpochMilli(nowMillis).atZone(zoneId).toLocalDate()
+        val day = when (ChronoUnit.DAYS.between(today, plan.toLocalDate())) {
+            0L -> "Bugün"
+            1L -> "Yarın"
+            else -> plan.format(java.time.format.DateTimeFormatter.ofPattern("d MMM EEEE", TR_LOCALE))
+        }
+        return if (isAllDay) "$day · saat belli değil" else "$day ${plan.format(TIME_SHORT_FORMATTER)}"
+    }
+
     fun formatDeadlineCountdown(
         targetMillis: Long,
         nowMillis: Long,

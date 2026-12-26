@@ -7,6 +7,16 @@ ZamanNot, **çevrimdışı öncelikli WhatsApp toplantı/etkinlik takibi (normal
 - **Direkt İndirme:** [ZamanNot-v2.1.0.apk](https://raw.githubusercontent.com/keremberk8/ZamanNot/apk-releases/ZamanNot-v2.1.0.apk)
 - **Sürüm Sayfası:** [GitHub Release v2.1.0](https://github.com/keremberk8/ZamanNot/releases/tag/v2.1.0)
 
+## v3.0.0: Uygulamanın asıl işi
+
+**WhatsApp'ta planı yakala → göster → zamanında hatırlat.**
+
+- **Alarm kendiliğinden kurulur.** Kesinleşen her plan için (varsayılan 15 dk önce). Saat değişirse alarm taşınır, iptal olursa kalkar. Bildirimden **Alarmı Kaldır** veya **Plan Değil** denebilir; ayarlardan tamamen kapatılabilir.
+- **Bir sohbette birden çok plan.** Pazartesi sınav ve çarşamba toplantı ayrı tutulur; mesaj ilgili plana uygulanır.
+- **"Toplantı" demeden de anlar.** Gün/saat belli ortak planlar (maç, yemek, yolculuk, "yarın 8'de bizde"). Emin değilse **Kesin mi?** diye sorar.
+- **Saati belli olmayan gün** ("pazartesi sınav var", "ödev cumaya kadar") kaydedilir; akşam 20:00'de önceden hatırlatır.
+- Güncellemede mevcut kayıtlar korunur (veritabanı 3→4 geçişi). v3.0.0 henüz imzalı sürüm olarak yayınlanmadı; aşağıdaki indirme bağlantıları v2.1.0'dır.
+
 ## v2.1.0 Yenilikleri
 
 - **Arşivli ve Sessiz WhatsApp Sohbetleri:**
@@ -25,7 +35,7 @@ ZamanNot, **çevrimdışı öncelikli WhatsApp toplantı/etkinlik takibi (normal
    - `NotificationListenerService` ile hem `com.whatsapp` hem `com.whatsapp.w4b` bildirimlerini gerçek zamanlı izler; kendi yanıtlarını (`"Ben"`) da dahil eder.
    - **Esnek Takip Modu:** Varsayılan olarak tüm WhatsApp **grup ve kişi** sohbetlerini takip eder (istemediğin sohbeti tek dokunuşla sessize alabilirsin) veya *Sadece Seçtiğim Grup/Kişiler* moduna geçebilirsin.
    - **40+ Özelleştirilebilir Anahtar Kelime:** `toplantı`, `buluşma`, `görüşme`, `sunum`, `ders`, `sınav`, `vize`, `final`, `ödev`, `teslim`, `mülakat`, `staj`, `randevu`, `halı saha`, `zoom`, `meet`, `discord`, `teams`, `sprint`, `hackathon` ve kendi ekleyeceğin kelimelerle Türkçe ek toleranslı çalışır.
-   - **İki Aşamalı Algılama:** Tartışılan saatleri amber kartta gösterir (alarm önermez); saat kesinleştiğinde kaynak WhatsApp mesaj alıntısıyla yeşil kartta kaydeder ve tek dokunuşla alarm kurmanı önerir.
+   - **İki Aşamalı Algılama:** Tartışılan saatleri amber kartta gösterir (alarm önermez); saat kesinleştiğinde kaynak WhatsApp mesaj alıntısıyla yeşil kartta kaydeder ve alarmı kendiliğinden kurar.
    - **Opsiyonel Gemini AI:** İsteğe bağlı olarak Ayarlar > *Gelişmiş* altından Gemini API anahtarı girildiğinde `gemini-helium` / `gemini-3.5-flash-lite` ile bulut destekli analiz devreye girer (`v1` → `v1beta` otomatik yedekli); anahtar yoksa veya internet kesilirse çevrimdışı motor kesintisiz devam eder.
 
 2. **Bağımsız Uygulama İçi Alarm Sistemi**

@@ -1,5 +1,6 @@
 package com.zamannot.app.data.db
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -60,7 +61,9 @@ data class MeetingNoteEntity(
     val alarmLeadMinutes: Int = 15,
     val createdAtMillis: Long = 0L,
     val updatedAtMillis: Long = 0L,
-    val meetingUrl: String = ""
+    val meetingUrl: String = "",
+    /** Only the day is known; meetingTimeMillis is then 23:59 of that day. */
+    @ColumnInfo(defaultValue = "0") val isAllDay: Boolean = false
 )
 
 @Entity(tableName = "notion_tasks")

@@ -47,7 +47,6 @@ import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material.icons.filled.WifiOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -70,6 +69,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,6 +77,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -99,7 +101,6 @@ import java.time.format.DateTimeFormatter
 
 private val TR_ZONE: ZoneId get() = ZoneId.systemDefault()
 private val TIME_FMT = DateTimeFormatter.ofPattern("HH:mm", TurkishTextUtils.TR_LOCALE)
-private val DATE_FMT = DateTimeFormatter.ofPattern("d MMMM EEEE", TurkishTextUtils.TR_LOCALE)
 private val SHORT_DATE_FMT = DateTimeFormatter.ofPattern("d MMM", TurkishTextUtils.TR_LOCALE)
 private val MSG_TIME_FMT = DateTimeFormatter.ofPattern("d MMM HH:mm", TurkishTextUtils.TR_LOCALE)
 
@@ -108,7 +109,8 @@ private data class NextUpSummary(
     val title: String,
     val sourceLabel: String,
     val countdownLabel: String,
-    val accentColor: Color
+    val accentColor: Color,
+    val isAllDay: Boolean = false
 )
 
 @Composable
@@ -118,8 +120,10 @@ fun MeetingsScreen(
     notionTasks: List<NotionTaskEntity>,
     settings: AppSettings,
     permissions: PermissionSnapshot,
+    lastMessageMillis: Long,
     decodeCandidates: (String) -> List<String>,
     onSetAlarm: (MeetingNoteEntity, Int) -> Unit,
+    onRemoveAlarm: (MeetingNoteEntity) -> Unit,
     onUpdateNote: (Long, String) -> Unit,
     onManualConfirm: (MeetingNoteEntity, String) -> Unit,
     onDeleteMeeting: (Long) -> Unit,
@@ -145,17 +149,19 @@ fun MeetingsScreen(
             .sortedBy { it.dueTimeMillis }
     }
 
-    val sortedAlarms = remember(alarms, now) {
-        alarms.sortedWith(
+    // A plan's alarm is shown on the plan itself; this list holds only the other ones
+    val otherAlarms = remember(alarms) { alarms.filter { it.sourceType != "MEETING" } }
+    val sortedAlarms = remember(otherAlarms, now) {
+        otherAlarms.sortedWith(
             compareByDescending<AlarmEntity> { it.isEnabled && it.triggerTimeMillis >= now }
                 .thenBy { it.triggerTimeMillis }
         )
     }
 
-    val nextUp = remember(confirmedUpcoming, alarms, notionTasks, now, extended) {
+    val nextUp = remember(confirmedUpcoming, otherAlarms, notionTasks, now, extended) {
         computeNextUpSummary(
             confirmedMeetings = confirmedUpcoming,
-            alarms = alarms,
+            alarms = otherAlarms,
             notionTasks = notionTasks,
             nowMillis = now,
             meetingColor = extended.meetingAccent,
@@ -179,20 +185,10 @@ fun MeetingsScreen(
                 nextUp = nextUp,
                 settings = settings,
                 permissions = permissions,
+                lastMessageMillis = lastMessageMillis,
                 onOpenSettingsTab = onOpenSettingsTab,
                 onOpenCalendarTab = onOpenCalendarTab
             )
-        }
-
-        // 1b. Compact strip for Notion tasks ending within 24 hours
-        if (dueTodayNotionTasks.isNotEmpty()) {
-            item(key = "notion-due-today") {
-                NotionDueTodayCard(
-                    tasks = dueTodayNotionTasks,
-                    nowMillis = now,
-                    onSetAlarm = onSetNotionTaskAlarm
-                )
-            }
         }
 
         // 2. Clean 2-step Android 13–15 Restricted Settings guide when Notification Access is off
@@ -200,37 +196,25 @@ fun MeetingsScreen(
             item(key = "notification-access-guide") {
                 RestrictedSettingsTwoStepCard(
                     title = "WhatsApp Bildirim Erişimi Gerekli",
-                    subtitle = "ZamanNot'un WhatsApp mesajlarından toplantı saatlerini yakalaması için 2 kısa adım:"
+                    subtitle = "Bu izin olmadan ZamanNot hiçbir planı göremez. 2 kısa adım:"
                 )
             }
         }
 
-        // 3. Live Discussing Meetings (Amber)
-        if (discussing.isNotEmpty()) {
-            item(key = "discussing-header") {
-                SectionHeader(
-                    icon = Icons.Filled.Forum,
-                    title = "Şu Saatler Tartışılıyor (${discussing.size})",
-                    subtitle = "Saat kesinleşene kadar alarma alınmaz. İstersen tek dokunuşla kesinleştirebilirsin.",
-                    tint = MaterialTheme.colorScheme.tertiary
-                )
-            }
-            items(discussing, key = { "disc-${it.id}" }) { meeting ->
-                DiscussingMeetingCard(
-                    meeting = meeting,
-                    candidates = decodeCandidates(meeting.candidateTimesJson),
-                    onManualConfirm = { label -> onManualConfirm(meeting, label) },
-                    onDelete = { onDeleteMeeting(meeting.id) }
-                )
-            }
+        if (permissions.notificationAccessGranted && !permissions.remindersReliable) {
+            item(key = "reminder-risk") { ReminderRiskCard(permissions, onOpenSettingsTab) }
         }
 
-        // 4. Confirmed Meeting Notes (Emerald)
+        // 3. Upcoming plans
         item(key = "confirmed-header") {
             SectionHeader(
                 icon = Icons.Filled.CheckCircle,
-                title = "Kesinleşen Toplantı Notları (${confirmedUpcoming.size})",
-                subtitle = "Onayın olmadan otomatik alarm kurulmaz. Kaynak WhatsApp mesajı her kartta gösterilir.",
+                title = "Yaklaşan Planların (${confirmedUpcoming.size})",
+                subtitle = if (settings.autoReminderEnabled) {
+                    "WhatsApp'ta kesinleşen planların alarmı kendiliğinden kurulur."
+                } else {
+                    "Otomatik alarm kapalı; istediğin planın alarmını karttan kur."
+                },
                 tint = extended.meetingAccent
             )
         }
@@ -250,6 +234,7 @@ fun MeetingsScreen(
                     meeting = meeting,
                     defaultLeadMinutes = settings.defaultAlarmLeadMinutes,
                     onSetAlarm = { lead -> onSetAlarm(meeting, lead) },
+                    onRemoveAlarm = { onRemoveAlarm(meeting) },
                     onEditNote = {
                         editingMeeting = meeting
                         editingNoteText = meeting.noteText
@@ -259,7 +244,38 @@ fun MeetingsScreen(
             }
         }
 
-        // 5. Built-in Alarms Section ("Alarmlarım")
+        // 4. Plans whose time is not settled yet
+        if (discussing.isNotEmpty()) {
+            item(key = "discussing-header") {
+                SectionHeader(
+                    icon = Icons.Filled.Forum,
+                    title = "Emin değilim, bakar mısın? (${discussing.size})",
+                    subtitle = "Saati konuşulan ama kesinleşmeyen planlar. Doğru saate dokunursan alarm kurulur.",
+                    tint = MaterialTheme.colorScheme.tertiary
+                )
+            }
+            items(discussing, key = { "disc-${it.id}" }) { meeting ->
+                DiscussingMeetingCard(
+                    meeting = meeting,
+                    candidates = decodeCandidates(meeting.candidateTimesJson),
+                    onManualConfirm = { label -> onManualConfirm(meeting, label) },
+                    onDelete = { onDeleteMeeting(meeting.id) }
+                )
+            }
+        }
+
+        // 5. Compact strip for Notion tasks ending within 24 hours
+        if (dueTodayNotionTasks.isNotEmpty()) {
+            item(key = "notion-due-today") {
+                NotionDueTodayCard(
+                    tasks = dueTodayNotionTasks,
+                    nowMillis = now,
+                    onSetAlarm = onSetNotionTaskAlarm
+                )
+            }
+        }
+
+        // 6. Built-in Alarms Section ("Alarmlarım")
         item(key = "alarms-header") {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
@@ -281,12 +297,12 @@ fun MeetingsScreen(
                     )
                     Column {
                         Text(
-                            text = "Alarmlarım (${sortedAlarms.size})",
+                            text = "Diğer Alarmlarım (${sortedAlarms.size})",
                             style = MaterialTheme.typography.titleMedium.tabular(),
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "ZamanNot'un kendi yerleşik alarmı — harici saat uygulaması gerekmez.",
+                            text = "Elle kurdukların ve Notion alarmları.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -339,7 +355,7 @@ fun MeetingsScreen(
                                 fontWeight = FontWeight.SemiBold
                             )
                             Text(
-                                text = "Toplantı kartlarından tek tuşla veya yukarıdaki Alarm Ekle ile kendi alarmını kur.",
+                                text = "Planların dışında bir şey için Alarm Ekle ile kendin kurabilirsin.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -358,7 +374,7 @@ fun MeetingsScreen(
             }
         }
 
-        // 6. Recent Cancelled Meetings
+        // 7. Recently cancelled
         if (cancelledRecent.isNotEmpty()) {
             item(key = "cancelled-header") {
                 Text(
@@ -379,7 +395,7 @@ fun MeetingsScreen(
     editingMeeting?.let { meeting ->
         AlertDialog(
             onDismissRequest = { editingMeeting = null },
-            title = { Text("Toplantı Notunu Düzenle", fontWeight = FontWeight.Bold) },
+            title = { Text("Notu Düzenle", fontWeight = FontWeight.Bold) },
             text = {
                 OutlinedTextField(
                     value = editingNoteText,
@@ -511,6 +527,7 @@ private fun NextUpSummaryCard(
     nextUp: NextUpSummary?,
     settings: AppSettings,
     permissions: PermissionSnapshot,
+    lastMessageMillis: Long,
     onOpenSettingsTab: () -> Unit,
     onOpenCalendarTab: () -> Unit
 ) {
@@ -548,7 +565,7 @@ private fun NextUpSummaryCard(
                         text = if (permissions.notificationAccessGranted) {
                             "Takip Aktif · $modeLabel"
                         } else {
-                            "Bildirim Erişimi Bekleniyor"
+                            "WhatsApp takibi kapalı"
                         },
                         style = MaterialTheme.typography.labelLarge,
                         color = if (permissions.notificationAccessGranted) {
@@ -584,6 +601,19 @@ private fun NextUpSummaryCard(
                 }
             }
 
+            if (permissions.notificationAccessGranted) {
+                // Proof that messages really arrive: the permission alone does not show that
+                Text(
+                    text = if (lastMessageMillis > 0L) {
+                        "Son okunan WhatsApp mesajı: " + Instant.ofEpochMilli(lastMessageMillis).atZone(TR_ZONE).format(MSG_TIME_FMT)
+                    } else {
+                        "Henüz mesaj okunmadı. Birinden mesaj gelince burada görünür."
+                    },
+                    style = MaterialTheme.typography.bodySmall.tabular(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
             HorizontalDivider(color = extended.subtleBorder)
 
             if (nextUp != null) {
@@ -602,8 +632,12 @@ private fun NextUpSummaryCard(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                         ) {
                             Text(
-                                text = zdt.format(TIME_FMT),
-                                style = MaterialTheme.typography.headlineSmall.tabular(),
+                                text = if (nextUp.isAllDay) "Gün boyu" else zdt.format(TIME_FMT),
+                                style = if (nextUp.isAllDay) {
+                                    MaterialTheme.typography.titleMedium
+                                } else {
+                                    MaterialTheme.typography.headlineSmall.tabular()
+                                },
                                 fontWeight = FontWeight.Bold,
                                 color = nextUp.accentColor
                             )
@@ -648,7 +682,7 @@ private fun NextUpSummaryCard(
                             fontWeight = FontWeight.SemiBold
                         )
                         Text(
-                            text = "Yaklaşan toplantı, alarm veya Notion bitişi yok.",
+                            text = "Yaklaşan plan veya alarm yok.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -730,7 +764,7 @@ private fun DiscussingMeetingCard(
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
-                            text = "Şu saatler tartışılıyor",
+                            text = "Kesin değil",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onTertiary,
                             fontWeight = FontWeight.SemiBold
@@ -740,7 +774,7 @@ private fun DiscussingMeetingCard(
                 IconButton(onClick = onDelete) {
                     Icon(
                         Icons.Filled.Delete,
-                        contentDescription = "Tartışma kaydını sil",
+                        contentDescription = "Plan değil, sil",
                         tint = extended.onPersonalContainer
                     )
                 }
@@ -765,7 +799,7 @@ private fun DiscussingMeetingCard(
                             border = BorderStroke(1.dp, extended.personalAccent)
                         ) {
                             Text(
-                                text = "$label (Kesinleştir)",
+                                text = "$label kesin",
                                 style = MaterialTheme.typography.labelMedium.tabular(),
                                 color = extended.onPersonalContainer
                             )
@@ -790,157 +824,82 @@ private fun ConfirmedMeetingCard(
     meeting: MeetingNoteEntity,
     defaultLeadMinutes: Int,
     onSetAlarm: (Int) -> Unit,
+    onRemoveAlarm: () -> Unit,
     onEditNote: () -> Unit,
     onDelete: () -> Unit
 ) {
     val context = LocalContext.current
     val extended = ZamanNotThemeTokens.colors
-    var selectedLead by remember(meeting.id, meeting.alarmLeadMinutes) {
-        mutableIntStateOf(if (meeting.alarmLeadMinutes >= 0) meeting.alarmLeadMinutes else defaultLeadMinutes)
-    }
+    var expanded by rememberSaveable(meeting.id) { mutableStateOf(false) }
 
-    val meetingZdt = meeting.meetingTimeMillis?.let { Instant.ofEpochMilli(it).atZone(TR_ZONE) }
-    val timeStr = meetingZdt?.format(TIME_FMT) ?: "--:--"
-    val dateStr = meetingZdt?.format(DATE_FMT) ?: ""
-    val countdown = meeting.meetingTimeMillis?.let { formatMeetingCountdown(it) }.orEmpty()
+    val now = System.currentTimeMillis()
+    val whenText = meeting.meetingTimeMillis
+        ?.let { TurkishTextUtils.formatPlanWhen(it, meeting.isAllDay, now, TR_ZONE) }
+        ?: "Saat belli değil"
+    val countdown = meeting.meetingTimeMillis?.takeIf { !meeting.isAllDay }?.let { formatMeetingCountdown(it, now) }
     val srcTimeStr = if (meeting.sourceMessageTimeMillis > 0L) {
         Instant.ofEpochMilli(meeting.sourceMessageTimeMillis).atZone(TR_ZONE).format(MSG_TIME_FMT)
     } else ""
 
     Card(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.2.dp, extended.meetingAccent.copy(alpha = 0.5f)),
+        border = BorderStroke(1.dp, extended.meetingAccent.copy(alpha = 0.5f)),
         shape = RoundedCornerShape(18.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = extended.meetingContainer
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Icon(
-                            Icons.Filled.CheckCircle,
-                            contentDescription = null,
-                            tint = extended.onMeetingContainer,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "Saat kesinleşti",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = extended.onMeetingContainer,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-                Surface(shape = RoundedCornerShape(50), color = extended.surfaceInset) {
-                    Text(
-                        text = if (meeting.engineUsed == "GEMINI_AI") "Gemini AI" else "Çevrimdışı",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                    )
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = whenText,
+                    style = MaterialTheme.typography.titleLarge.tabular(),
+                    fontWeight = FontWeight.Bold,
+                    color = extended.meetingAccent
+                )
+                Text(
+                    text = meeting.title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = listOfNotNull(meeting.groupDisplayName, countdown).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall.tabular(),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
-            Row(
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.SpaceBetween,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = timeStr,
-                        style = MaterialTheme.typography.displaySmall.tabular(),
-                        color = extended.meetingAccent
-                    )
-                    Text(
-                        text = dateStr.replaceFirstChar { it.titlecase(TurkishTextUtils.TR_LOCALE) },
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Medium
-                    )
-                    if (countdown.isNotBlank()) {
-                        Text(
-                            text = countdown,
-                            style = MaterialTheme.typography.labelMedium.tabular(),
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    modifier = Modifier.padding(start = 8.dp)
-                ) {
-                    Text(
-                        text = meeting.title,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = meeting.groupDisplayName,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            // Editable note box
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = extended.surfaceInset,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = meeting.noteText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.weight(1f)
-                    )
-                    IconButton(onClick = onEditNote) {
-                        Icon(
-                            Icons.Filled.Edit,
-                            contentDescription = "Notu düzenle",
-                            modifier = Modifier.size(18.dp),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-
-            // Exact WhatsApp source quote
+            // The WhatsApp message this plan was read from, so a mistake is easy to spot
             QuoteBox(
-                sender = "${meeting.groupDisplayName} · ${meeting.sourceSender}",
+                sender = meeting.sourceSender,
                 timeLabel = srcTimeStr,
                 text = meeting.sourceMessageText,
                 containerColor = extended.meetingContainer.copy(alpha = 0.32f)
             )
 
-            // Lead time selection chips
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(
-                    0 to "Tam saatinde",
-                    15 to "15 dk önce",
-                    30 to "30 dk önce",
-                    60 to "1 saat önce"
-                ).forEach { (mins, label) ->
-                    FilterChip(
-                        selected = selectedLead == mins,
-                        onClick = { selectedLead = mins },
-                        label = { Text(label, style = MaterialTheme.typography.labelSmall) }
-                    )
-                }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(
+                    imageVector = if (meeting.alarmSet) Icons.Filled.AlarmOn else Icons.Filled.AlarmOff,
+                    contentDescription = null,
+                    tint = if (meeting.alarmSet) extended.meetingAccent else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+                Text(
+                    text = if (meeting.alarmSet && meeting.alarmTimeMillis != null) {
+                        "Alarm: " + TurkishTextUtils.formatPlanWhen(meeting.alarmTimeMillis, false, now, TR_ZONE)
+                    } else {
+                        "Alarm kapalı"
+                    },
+                    style = MaterialTheme.typography.bodyMedium.tabular(),
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = meeting.alarmSet,
+                    onCheckedChange = { on -> if (on) onSetAlarm(defaultLeadMinutes) else onRemoveAlarm() },
+                    modifier = Modifier.semantics { contentDescription = "${meeting.title} alarmı" }
+                )
             }
 
             if (meeting.meetingUrl.isNotBlank()) {
@@ -972,40 +931,79 @@ private fun ConfirmedMeetingCard(
             }
 
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Button(
-                    onClick = { onSetAlarm(selectedLead) },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (meeting.alarmSet) extended.meetingAccent else MaterialTheme.colorScheme.primary
-                    ),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = if (meeting.alarmSet) Icons.Filled.AlarmOn else Icons.Filled.Alarm,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    val alarmText = if (meeting.alarmSet && meeting.alarmTimeMillis != null) {
-                        val aTime = Instant.ofEpochMilli(meeting.alarmTimeMillis).atZone(TR_ZONE).format(TIME_FMT)
-                        "Alarm Kurulu ($aTime)"
-                    } else {
-                        "Tek Tuşla Alarm Kur"
-                    }
-                    Text(alarmText, style = MaterialTheme.typography.labelLarge.tabular())
+                TextButton(onClick = { expanded = !expanded }) {
+                    Text(if (expanded) "Kapat" else "Düzenle")
                 }
+                TextButton(onClick = onDelete) { Text("Plan değil, sil") }
+            }
 
-                IconButton(onClick = onDelete) {
-                    Icon(
-                        Icons.Filled.Delete,
-                        contentDescription = "Toplantı notunu sil",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+            if (expanded) {
+                if (!meeting.isAllDay) {
+                    Text("Ne zaman çalsın?", style = MaterialTheme.typography.labelMedium)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(
+                            0 to "Tam saatinde",
+                            15 to "15 dk önce",
+                            30 to "30 dk önce",
+                            60 to "1 saat önce"
+                        ).forEach { (mins, label) ->
+                            FilterChip(
+                                selected = meeting.alarmSet && meeting.alarmLeadMinutes == mins,
+                                onClick = { onSetAlarm(mins) },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = meeting.noteText,
+                        style = MaterialTheme.typography.bodyMedium,
+                        modifier = Modifier.weight(1f)
                     )
+                    IconButton(onClick = onEditNote) {
+                        Icon(
+                            Icons.Filled.Edit,
+                            contentDescription = "Notu düzenle",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
+        }
+    }
+}
+
+/** Shown when plans are caught but Android may keep their alarms from reaching the user. */
+@Composable
+private fun ReminderRiskCard(permissions: PermissionSnapshot, onOpenSettingsTab: () -> Unit) {
+    val extended = ZamanNotThemeTokens.colors
+    val problems = buildList {
+        if (!permissions.postNotificationsGranted) add("bildirim izni kapalı")
+        if (!permissions.exactAlarmGranted) add("tam zamanlı alarm izni kapalı")
+        if (!permissions.fullScreenIntentGranted) add("kilit ekranı alarm izni kapalı")
+        if (!permissions.ignoringBatteryOptimizations) add("pil tasarrufu uygulamayı durdurabilir")
+    }
+    Card(
+        colors = CardDefaults.cardColors(containerColor = extended.personalContainer.copy(alpha = 0.65f)),
+        border = BorderStroke(1.dp, extended.personalAccent.copy(alpha = 0.45f)),
+        shape = RoundedCornerShape(16.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Alarmlar kaçabilir: " + problems.joinToString(", ") + ".",
+                style = MaterialTheme.typography.bodySmall,
+                color = extended.onPersonalContainer,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = onOpenSettingsTab) { Text("Düzelt") }
         }
     }
 }
@@ -1195,7 +1193,7 @@ private fun QuoteBox(
         Spacer(Modifier.width(6.dp))
         Column {
             Text(
-                text = "Saati bildiren mesaj · $sender" + if (timeLabel.isNotBlank()) " ($timeLabel)" else "",
+                text = "$sender" + if (timeLabel.isNotBlank()) " ($timeLabel)" else "",
                 style = MaterialTheme.typography.labelSmall.tabular(),
                 fontWeight = FontWeight.SemiBold,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1245,15 +1243,15 @@ private fun EmptyMeetingsCard(
                 )
             }
             Text(
-                text = "Henüz kesinleşen toplantı yok",
+                text = "Henüz plan yok",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold
             )
             Text(
                 text = if (whatsAppTrackAll) {
-                    "Tüm WhatsApp grup ve kişi mesajların çevrimdışı izlenir; toplantı saati kesinleşince burada görünür."
+                    "Biri WhatsApp'ta \"yarın 8'de toplantı var\" gibi bir şey yazınca plan burada görünür ve alarmı kurulur."
                 } else {
-                    "Seçtiğin WhatsApp sohbetlerinden yeni toplantı mesajı geldiğinde burada otomatik not alınır."
+                    "Seçtiğin sohbetlerde bir plan konuşulunca burada görünür ve alarmı kurulur."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1422,9 +1420,10 @@ private fun computeNextUpSummary(
             candidates += NextUpSummary(
                 timeMillis = t,
                 title = "${m.title} (${m.groupDisplayName})",
-                sourceLabel = "WhatsApp Toplantı",
-                countdownLabel = formatMeetingCountdown(t, nowMillis),
-                accentColor = meetingColor
+                sourceLabel = "WhatsApp planı",
+                countdownLabel = if (m.isAllDay) "Saat belli değil" else formatMeetingCountdown(t, nowMillis),
+                accentColor = meetingColor,
+                isAllDay = m.isAllDay
             )
         }
 

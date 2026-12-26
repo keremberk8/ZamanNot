@@ -19,7 +19,7 @@ class HybridMeetingAnalyzer(
         val canUseAi = aiEnabled && geminiApiKey.isNotBlank() && isNetworkAvailable()
         if (canUseAi) {
             try {
-                return aiAnalyzer.analyze(
+                val aiResult = aiAnalyzer.analyze(
                     apiKey = geminiApiKey,
                     model = geminiModel,
                     groupDisplayName = groupDisplayName,
@@ -28,6 +28,10 @@ class HybridMeetingAnalyzer(
                     nowMillis = nowMillis,
                     customKeywords = customKeywords
                 )
+                // The AI schema needs a clock time, so day-only plans always come from the offline engine
+                return aiResult ?: offlineAnalyzer.analyze(
+                    groupDisplayName, messages, activeMeeting, nowMillis, customKeywords
+                )?.takeIf { it.isAllDay }
             } catch (_: Exception) {
                 // Seamless fallback to offline Turkish NLP engine
             }

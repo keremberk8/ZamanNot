@@ -30,10 +30,45 @@ class AlarmActionReceiver : BroadcastReceiver() {
                             alarmDao = app.container.database.alarmDao(),
                             meetingNoteDao = app.container.database.meetingNoteDao(),
                             meeting = meeting,
-                            leadMinutes = leadMinutes
+                            requestedLeadMinutes = leadMinutes
                         )
                         if (notificationId > 0) {
                             app.container.notificationHelper.cancel(notificationId)
+                        }
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
+
+            NotificationHelper.ACTION_REMOVE_PLAN_ALARM,
+            NotificationHelper.ACTION_DISMISS_PLAN,
+            NotificationHelper.ACTION_CONFIRM_CANDIDATE -> {
+                val planId = intent.getLongExtra(AlarmScheduler.EXTRA_MEETING_ID, -1L)
+                val candidate = intent.getStringExtra(NotificationHelper.EXTRA_CANDIDATE).orEmpty()
+                val notificationId = intent.getIntExtra(NotificationHelper.EXTRA_NOTIFICATION_ID, -1)
+                if (planId <= 0L) return
+
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        // Cancel first: confirming posts a new notification under the same id
+                        if (notificationId > 0) app.container.notificationHelper.cancel(notificationId)
+                        when (intent.action) {
+                            NotificationHelper.ACTION_CONFIRM_CANDIDATE ->
+                                app.container.meetingIngestionCoordinator.confirmCandidate(planId, candidate)
+                            NotificationHelper.ACTION_DISMISS_PLAN ->
+                                app.container.meetingIngestionCoordinator.dismissPlan(planId)
+                            else -> app.container.alarmDao
+                                .getBySource(AlarmScheduler.SOURCE_MEETING, planId.toString())
+                                ?.let { alarm ->
+                                    AlarmScheduler.deleteAlarm(
+                                        context = context,
+                                        alarmDao = app.container.alarmDao,
+                                        alarmId = alarm.id,
+                                        meetingNoteDao = app.container.meetingNoteDao
+                                    )
+                                }
                         }
                     } finally {
                         pendingResult.finish()

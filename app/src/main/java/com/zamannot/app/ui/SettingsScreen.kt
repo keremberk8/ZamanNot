@@ -119,6 +119,7 @@ fun SettingsScreen(
     onSaveGemini: (String, String, Boolean) -> Unit,
     onVerifyGeminiConnection: (String, String) -> Unit,
     onSetDefaultLeadMinutes: (Int) -> Unit,
+    onSetAutoReminder: (Boolean) -> Unit,
     onSetDailyBriefing: (enabled: Boolean, hour: Int, minute: Int) -> Unit,
     onToggleForegroundMonitoring: (Boolean) -> Unit
 ) {
@@ -906,8 +907,28 @@ fun SettingsScreen(
 
                 HorizontalDivider(color = extended.subtleBorder)
 
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Planların alarmını kendiliğinden kur",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Kesinleşen her plan için çalar. Saat değişirse alarm da taşınır, iptal olursa kalkar.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(checked = settings.autoReminderEnabled, onCheckedChange = onSetAutoReminder)
+                }
+
                 Text(
-                    text = "Varsayılan Alarm Önceliği",
+                    text = "Alarm ne kadar önce çalsın?",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold
                 )

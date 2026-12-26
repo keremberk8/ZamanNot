@@ -30,7 +30,9 @@ data class ActiveMeetingContext(
     val title: String,
     val status: MeetingStatus,
     val candidateTimes: List<String>,
-    val meetingTimeMillis: Long?
+    val meetingTimeMillis: Long?,
+    val isAllDay: Boolean = false,
+    val lastActivityMillis: Long? = null
 )
 
 data class MeetingAnalysisResult(
@@ -46,5 +48,7 @@ data class MeetingAnalysisResult(
     val engine: AnalysisEngine,
     val isReschedule: Boolean = false,
     val matchedKeyword: String? = null,
-    val meetingUrl: String? = null
+    val meetingUrl: String? = null,
+    /** Only the day is known; [confirmedTimeMillis] is then the end of that day. */
+    val isAllDay: Boolean = false
 )

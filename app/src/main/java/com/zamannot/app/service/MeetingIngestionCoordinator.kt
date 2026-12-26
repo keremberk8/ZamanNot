@@ -6,12 +6,15 @@ import com.zamannot.app.data.db.MeetingNoteDao
 import com.zamannot.app.data.db.MeetingNoteEntity
 import com.zamannot.app.data.db.TrackedGroupDao
 import com.zamannot.app.data.db.TrackedGroupEntity
-import com.zamannot.app.data.prefs.AppPreferences
+import com.zamannot.app.data.prefs.AppSettings
 import com.zamannot.app.domain.ActiveMeetingContext
+import com.zamannot.app.domain.AnalysisEngine
 import com.zamannot.app.domain.AnalyzerMessage
 import com.zamannot.app.domain.HybridMeetingAnalyzer
 import com.zamannot.app.domain.MeetingAnalysisResult
 import com.zamannot.app.domain.MeetingStatus
+import com.zamannot.app.domain.OfflineTurkishMeetingAnalyzer
+import com.zamannot.app.domain.ReminderPlanner
 import com.zamannot.app.domain.TurkishTextUtils
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -37,16 +40,19 @@ class MeetingIngestionCoordinator(
     private val trackedGroupDao: TrackedGroupDao,
     private val chatMessageDao: ChatMessageDao,
     private val meetingNoteDao: MeetingNoteDao,
-    private val appPreferences: AppPreferences,
+    private val getSettings: suspend () -> AppSettings,
+    private val ensureTrackingStart: suspend (Long) -> Long,
     private val hybridAnalyzer: HybridMeetingAnalyzer,
-    private val notificationHelper: NotificationHelper,
+    private val offlineAnalyzer: OfflineTurkishMeetingAnalyzer,
+    private val notifier: PlanNotifier,
+    /** Sets (or moves) the plan's reminder; returns the plan with its alarm fields filled in. */
+    private val onScheduleReminder: suspend (MeetingNoteEntity, Int) -> MeetingNoteEntity,
     private val onCancelMeetingAlarm: suspend (Long) -> Unit = {},
     private val onMeetingChanged: () -> Unit = {},
     private val json: Json = Json { ignoreUnknownKeys = true },
     private val zoneId: ZoneId = ZoneId.systemDefault()
 ) {
     private val ingestionMutex = Mutex()
-    private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm", TurkishTextUtils.TR_LOCALE)
     private val dateTimeFormatter = DateTimeFormatter.ofPattern("d MMM HH:mm", TurkishTextUtils.TR_LOCALE)
 
     suspend fun ingestImportedMessages(
@@ -113,7 +119,7 @@ class MeetingIngestionCoordinator(
         }
 
         // 2. Evaluate tracking mode: Global (all except muted) vs Selected (tracked && !muted)
-        val settings = appPreferences.getSettings()
+        val settings = getSettings()
         if (!bypassTimestampGate && group.isMuted) {
             return@withLock IngestionResult("Sohbet takibi kapalı, atlandı.")
         }
@@ -124,7 +130,7 @@ class MeetingIngestionCoordinator(
             val globalEnabledAt = if (settings.whatsAppGlobalEnabledAtMillis > 0L) {
                 settings.whatsAppGlobalEnabledAtMillis
             } else {
-                appPreferences.ensureGlobalEnabledTimestamp(nowMillis)
+                ensureTrackingStart(nowMillis)
             }
             maxOf(group.enabledAtMillis, globalEnabledAt)
         } else {
@@ -162,8 +168,10 @@ class MeetingIngestionCoordinator(
             nowMillis = nowMillis,
             expireThresholdMillis = nowMillis - 15 * 60_000L
         )
+        // Abandoned discussions must not lend their old candidate times to a new plan
+        meetingNoteDao.expireStaleDiscussions(nowMillis - STALE_DISCUSSION_MILLIS)
 
-        // 6. Load recent conversation window & active meeting context
+        // 6. Load recent conversation window & the chat's open plans
         // The analyzer treats the last entry as the message to interpret, so late arrivals (bridge backlog,
         // imports) must not be shadowed by newer messages that are already stored.
         val earlierMessages = chatMessageDao.getRecentMessages(message.groupKey, limit = 60)
@@ -177,28 +185,25 @@ class MeetingIngestionCoordinator(
                     timestampMillis = it.timestampMillis
                 )
             }
-        val analyzerMessages = earlierMessages + AnalyzerMessage(
+        val latest = AnalyzerMessage(
             id = insertId,
             sender = message.senderName,
             text = message.messageText,
             timestampMillis = message.timestampMillis
         )
-        // Abandoned discussions must not lend their old candidate times to a new plan
-        val activeEntity = meetingNoteDao.getLatestActiveForGroup(message.groupKey)?.takeUnless {
-            it.status == MeetingStatus.DISCUSSING.name && nowMillis - it.updatedAtMillis > 48 * 3600_000L
-        }
+        val analyzerMessages = earlierMessages + latest
+
+        // A chat can hold several plans at once; work out which one this message is about
+        val openPlans = meetingNoteDao.getActiveForGroup(message.groupKey)
+        val activeContext = offlineAnalyzer.selectRelatedPlan(
+            message = latest,
+            plans = openPlans.mapNotNull { it.toContext() },
+            nowMillis = nowMillis,
+            customKeywords = settings.whatsAppKeywords
+        )
+        val activeEntity = activeContext?.let { ctx -> openPlans.first { it.id == ctx.id } }
         if (activeEntity != null && message.timestampMillis < activeEntity.sourceMessageTimeMillis) {
             return@withLock IngestionResult("Daha yeni bir karar var, eski mesaj atlandı.")
-        }
-        val activeContext = activeEntity?.let {
-            val status = MeetingStatus.fromStringOrNull(it.status) ?: return@let null
-            ActiveMeetingContext(
-                id = it.id,
-                title = it.title,
-                status = status,
-                candidateTimes = decodeStringList(it.candidateTimesJson),
-                meetingTimeMillis = it.meetingTimeMillis
-            )
         }
 
         // 7. Run offline-first Turkish NLP (with optional online Gemini AI when configured)
@@ -211,14 +216,16 @@ class MeetingIngestionCoordinator(
             activeMeeting = activeContext,
             nowMillis = nowMillis,
             customKeywords = settings.whatsAppKeywords
-        ) ?: return@withLock IngestionResult("Toplantı saati tespit edilmedi.")
+        ) ?: return@withLock IngestionResult("Plan tespit edilmedi.")
 
-        // 8. Persist state transition (never sets alarms automatically — prompts user instead)
+        // 8. Persist the change and make sure a confirmed plan really reminds the user
         val savedNote = applyAnalysisResult(
-            group = group,
+            groupKey = group.groupKey,
+            groupDisplayName = group.displayName,
             activeEntity = activeEntity,
+            openPlans = openPlans,
             result = analysis,
-            defaultAlarmLeadMinutes = settings.defaultAlarmLeadMinutes,
+            settings = settings,
             nowMillis = nowMillis
         )
 
@@ -226,11 +233,11 @@ class MeetingIngestionCoordinator(
             status = when (analysis.status) {
                 MeetingStatus.DISCUSSING -> "Saatler tartışılıyor olarak işaretlendi."
                 MeetingStatus.CONFIRMED -> if (analysis.isReschedule) {
-                    "Toplantı saati güncellendi ve not alındı!"
+                    "Plan güncellendi."
                 } else {
-                    "Toplantı saati kesinleşti ve not alındı!"
+                    "Plan kaydedildi."
                 }
-                MeetingStatus.CANCELLED -> "Toplantı iptal edildi."
+                MeetingStatus.CANCELLED -> "Plan iptal edildi."
                 else -> "İşlendi."
             },
             meetingNote = savedNote,
@@ -238,191 +245,205 @@ class MeetingIngestionCoordinator(
         )
     }
 
+    /** One-tap confirmation of a time that was only being discussed. Null when the time has passed or is unreadable. */
+    suspend fun confirmCandidate(
+        planId: Long,
+        candidateLabel: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): MeetingNoteEntity? = ingestionMutex.withLock {
+        val plan = meetingNoteDao.getById(planId) ?: return@withLock null
+        val planMillis = offlineAnalyzer.parseCandidateLabelMillis(candidateLabel, nowMillis) ?: return@withLock null
+        val formatted = Instant.ofEpochMilli(planMillis).atZone(zoneId).format(dateTimeFormatter)
+        applyAnalysisResult(
+            groupKey = plan.groupKey,
+            groupDisplayName = plan.groupDisplayName,
+            activeEntity = plan,
+            openPlans = meetingNoteDao.getActiveForGroup(plan.groupKey),
+            result = MeetingAnalysisResult(
+                status = MeetingStatus.CONFIRMED,
+                title = plan.title,
+                candidateTimes = listOf(candidateLabel),
+                confirmedTimeMillis = planMillis,
+                noteSummary = "${plan.groupDisplayName} · ${plan.title} — $formatted (elle onaylandı)",
+                sourceSender = plan.sourceSender,
+                sourceMessageText = plan.sourceMessageText,
+                sourceMessageTimeMillis = plan.sourceMessageTimeMillis,
+                discussionTrail = decodeStringList(plan.discussionTrailJson),
+                engine = runCatching { AnalysisEngine.valueOf(plan.engineUsed) }.getOrDefault(AnalysisEngine.OFFLINE_NLP)
+            ),
+            settings = getSettings(),
+            nowMillis = nowMillis
+        )
+    }
+
+    /** "Plan değil": forgets the plan together with its reminder. */
+    suspend fun dismissPlan(planId: Long) = ingestionMutex.withLock {
+        onCancelMeetingAlarm(planId)
+        meetingNoteDao.deleteById(planId)
+        onMeetingChanged()
+    }
+
     private suspend fun applyAnalysisResult(
-        group: TrackedGroupEntity,
+        groupKey: String,
+        groupDisplayName: String,
         activeEntity: MeetingNoteEntity?,
+        openPlans: List<MeetingNoteEntity>,
         result: MeetingAnalysisResult,
-        defaultAlarmLeadMinutes: Int,
+        settings: AppSettings,
         nowMillis: Long
     ): MeetingNoteEntity? {
-        val status = result.status ?: return null
-        val candidatesJson = json.encodeToString(result.candidateTimes)
-        val trailJson = json.encodeToString(result.discussionTrail)
-        val effectiveMeetingUrl = result.meetingUrl?.takeIf { it.isNotBlank() }
-            ?: activeEntity?.meetingUrl.orEmpty()
+        // Everything the triggering message contributes, on top of an existing plan or a blank one
+        fun MeetingNoteEntity.withSource(noteText: String) = copy(
+            title = result.title,
+            candidateTimesJson = json.encodeToString(result.candidateTimes),
+            noteText = noteText,
+            sourceSender = result.sourceSender,
+            sourceMessageText = result.sourceMessageText,
+            sourceMessageTimeMillis = result.sourceMessageTimeMillis,
+            discussionTrailJson = json.encodeToString(result.discussionTrail),
+            engineUsed = result.engine.name,
+            updatedAtMillis = nowMillis,
+            meetingUrl = result.meetingUrl?.takeIf { it.isNotBlank() } ?: meetingUrl
+        )
 
-        return when (status) {
+        suspend fun save(plan: MeetingNoteEntity): MeetingNoteEntity {
+            if (plan.id != 0L) {
+                meetingNoteDao.update(plan)
+                return plan
+            }
+            return plan.copy(id = meetingNoteDao.insert(plan))
+        }
+
+        fun blankPlan() = MeetingNoteEntity(
+            groupKey = groupKey,
+            groupDisplayName = groupDisplayName,
+            title = result.title,
+            status = MeetingStatus.DISCUSSING.name,
+            alarmLeadMinutes = settings.defaultAlarmLeadMinutes,
+            createdAtMillis = nowMillis
+        )
+
+        return when (result.status) {
             MeetingStatus.DISCUSSING -> {
-                if (activeEntity != null && activeEntity.status == MeetingStatus.DISCUSSING.name) {
-                    val updated = activeEntity.copy(
-                        title = result.title,
-                        candidateTimesJson = candidatesJson,
-                        noteText = result.noteSummary,
-                        sourceSender = result.sourceSender,
-                        sourceMessageText = result.sourceMessageText,
-                        sourceMessageTimeMillis = result.sourceMessageTimeMillis,
-                        discussionTrailJson = trailJson,
-                        engineUsed = result.engine.name,
-                        updatedAtMillis = nowMillis,
-                        meetingUrl = effectiveMeetingUrl
-                    )
-                    meetingNoteDao.update(updated)
-                    onMeetingChanged()
-                    updated
-                } else {
-                    val newEntity = MeetingNoteEntity(
-                        groupKey = group.groupKey,
-                        groupDisplayName = group.displayName,
-                        title = result.title,
-                        status = MeetingStatus.DISCUSSING.name,
-                        candidateTimesJson = candidatesJson,
-                        meetingTimeMillis = null,
-                        noteText = result.noteSummary,
-                        sourceSender = result.sourceSender,
-                        sourceMessageText = result.sourceMessageText,
-                        sourceMessageTimeMillis = result.sourceMessageTimeMillis,
-                        discussionTrailJson = trailJson,
-                        engineUsed = result.engine.name,
-                        alarmLeadMinutes = defaultAlarmLeadMinutes,
-                        createdAtMillis = nowMillis,
-                        updatedAtMillis = nowMillis,
-                        meetingUrl = effectiveMeetingUrl
-                    )
-                    val id = meetingNoteDao.insert(newEntity)
-                    onMeetingChanged()
-                    newEntity.copy(id = id)
+                // Questions about an agreed plan are tracked next to it, so the agreed time and its reminder survive
+                val discussion = activeEntity?.takeIf { it.status == MeetingStatus.DISCUSSING.name }
+                val known = discussion?.let { decodeStringList(it.candidateTimesJson) }.orEmpty()
+                val saved = save((discussion ?: blankPlan()).withSource(result.noteSummary))
+                if (result.candidateTimes.any { it !in known }) {
+                    notifier.showPossiblePlan(saved, result.candidateTimes)
                 }
+                onMeetingChanged()
+                saved
             }
 
             MeetingStatus.CONFIRMED -> {
-                val confirmedMillis = result.confirmedTimeMillis ?: return null
+                val planMillis = result.confirmedTimeMillis ?: return null
                 // Strict future safety check
-                if (confirmedMillis <= nowMillis - 60_000L) return null
+                if (planMillis <= nowMillis - 60_000L) return null
 
-                val formattedDt = Instant.ofEpochMilli(confirmedMillis).atZone(zoneId).format(dateTimeFormatter)
-                val formattedTime = Instant.ofEpochMilli(confirmedMillis).atZone(zoneId).format(timeFormatter)
-                val noteBody = result.noteSummary.ifBlank {
-                    "${group.displayName} · ${result.title} — $formattedDt"
+                val target = findPlanToUpdate(activeEntity, openPlans, result.title, planMillis)
+                if (target != null && target.status == MeetingStatus.CONFIRMED.name &&
+                    target.meetingTimeMillis == planMillis
+                ) {
+                    // Said again, nothing new: keep the plan (and a reminder the user removed) as it is
+                    val same = target.copy(
+                        updatedAtMillis = nowMillis,
+                        meetingUrl = result.meetingUrl?.takeIf { it.isNotBlank() } ?: target.meetingUrl
+                    )
+                    meetingNoteDao.update(same)
+                    if (activeEntity != null && activeEntity.id != target.id) meetingNoteDao.deleteById(activeEntity.id)
+                    onMeetingChanged()
+                    return same
                 }
 
-                val shouldNotify: Boolean
-                val persisted: MeetingNoteEntity
-                if (activeEntity != null && activeEntity.status == MeetingStatus.DISCUSSING.name) {
-                    persisted = activeEntity.copy(
-                        title = result.title,
-                        status = MeetingStatus.CONFIRMED.name,
-                        candidateTimesJson = candidatesJson,
-                        meetingTimeMillis = confirmedMillis,
-                        noteText = noteBody,
-                        sourceSender = result.sourceSender,
-                        sourceMessageText = result.sourceMessageText,
-                        sourceMessageTimeMillis = result.sourceMessageTimeMillis,
-                        discussionTrailJson = trailJson,
-                        engineUsed = result.engine.name,
-                        alarmSet = false,
-                        alarmTimeMillis = null,
-                        updatedAtMillis = nowMillis,
-                        meetingUrl = effectiveMeetingUrl
-                    )
-                    meetingNoteDao.update(persisted)
-                    shouldNotify = true
-                } else if (activeEntity != null && activeEntity.status == MeetingStatus.CONFIRMED.name &&
-                    (result.isReschedule || activeEntity.meetingTimeMillis != confirmedMillis)
-                ) {
-                    val timeChanged = activeEntity.meetingTimeMillis != confirmedMillis
-                    if (timeChanged && activeEntity.alarmSet) {
-                        onCancelMeetingAlarm(activeEntity.id)
-                    }
-                    persisted = activeEntity.copy(
-                        title = result.title,
-                        candidateTimesJson = candidatesJson,
-                        meetingTimeMillis = confirmedMillis,
-                        noteText = noteBody,
-                        sourceSender = result.sourceSender,
-                        sourceMessageText = result.sourceMessageText,
-                        sourceMessageTimeMillis = result.sourceMessageTimeMillis,
-                        discussionTrailJson = trailJson,
-                        engineUsed = result.engine.name,
-                        alarmSet = if (timeChanged) false else activeEntity.alarmSet,
-                        alarmTimeMillis = if (timeChanged) null else activeEntity.alarmTimeMillis,
-                        updatedAtMillis = nowMillis,
-                        meetingUrl = effectiveMeetingUrl
-                    )
-                    meetingNoteDao.update(persisted)
-                    shouldNotify = timeChanged
-                } else if (activeEntity != null && activeEntity.status == MeetingStatus.CONFIRMED.name &&
-                    activeEntity.meetingTimeMillis == confirmedMillis
-                ) {
-                    persisted = activeEntity.copy(
-                        updatedAtMillis = nowMillis,
-                        discussionTrailJson = trailJson,
-                        meetingUrl = effectiveMeetingUrl
-                    )
-                    meetingNoteDao.update(persisted)
-                    shouldNotify = false
+                val wasConfirmed = target?.status == MeetingStatus.CONFIRMED.name
+                val hadReminder = target?.alarmSet == true
+                val formattedDt = Instant.ofEpochMilli(planMillis).atZone(zoneId).format(dateTimeFormatter)
+                val saved = save(
+                    (target ?: blankPlan())
+                        .withSource(result.noteSummary.ifBlank { "$groupDisplayName · ${result.title} — $formattedDt" })
+                        .copy(
+                            status = MeetingStatus.CONFIRMED.name,
+                            meetingTimeMillis = planMillis,
+                            isAllDay = result.isAllDay,
+                            alarmSet = false,
+                            alarmTimeMillis = null
+                        )
+                )
+                // A discussion that settled an already known plan has done its job
+                if (activeEntity != null && activeEntity.id != saved.id) meetingNoteDao.deleteById(activeEntity.id)
+
+                val preferredLead = if (hadReminder && target?.isAllDay == false) {
+                    target.alarmLeadMinutes
                 } else {
-                    val entity = MeetingNoteEntity(
-                        groupKey = group.groupKey,
-                        groupDisplayName = group.displayName,
-                        title = result.title,
-                        status = MeetingStatus.CONFIRMED.name,
-                        candidateTimesJson = candidatesJson,
-                        meetingTimeMillis = confirmedMillis,
-                        noteText = noteBody,
-                        sourceSender = result.sourceSender,
-                        sourceMessageText = result.sourceMessageText,
-                        sourceMessageTimeMillis = result.sourceMessageTimeMillis,
-                        discussionTrailJson = trailJson,
-                        engineUsed = result.engine.name,
-                        alarmSet = false,
-                        alarmLeadMinutes = defaultAlarmLeadMinutes,
-                        createdAtMillis = nowMillis,
-                        updatedAtMillis = nowMillis,
-                        meetingUrl = effectiveMeetingUrl
-                    )
-                    val id = meetingNoteDao.insert(entity)
-                    persisted = entity.copy(id = id)
-                    shouldNotify = true
+                    settings.defaultAlarmLeadMinutes
                 }
-
-                if (shouldNotify) {
-                    notificationHelper.showMeetingConfirmedPrompt(
-                        meeting = persisted,
-                        formattedTime = formattedTime,
-                        isReschedule = result.isReschedule
-                    )
+                val lead = ReminderPlanner.leadMinutes(planMillis, result.isAllDay, preferredLead, nowMillis, zoneId)
+                val withReminder = if (lead != null && (settings.autoReminderEnabled || hadReminder)) {
+                    onScheduleReminder(saved, lead)
+                } else {
+                    if (hadReminder) onCancelMeetingAlarm(saved.id)
+                    saved
                 }
+                notifier.showPlanConfirmed(withReminder, isReschedule = wasConfirmed)
                 onMeetingChanged()
-                persisted
+                withReminder
             }
 
             MeetingStatus.CANCELLED -> {
                 if (activeEntity == null) return null
-                val wasAlarmSet = activeEntity.alarmSet
-                if (wasAlarmSet) {
-                    onCancelMeetingAlarm(activeEntity.id)
-                }
-                val updated = activeEntity.copy(
+                onCancelMeetingAlarm(activeEntity.id)
+                val updated = activeEntity.withSource(result.noteSummary).copy(
+                    title = activeEntity.title,
+                    candidateTimesJson = activeEntity.candidateTimesJson,
                     status = MeetingStatus.CANCELLED.name,
-                    noteText = result.noteSummary,
-                    sourceSender = result.sourceSender,
-                    sourceMessageText = result.sourceMessageText,
-                    sourceMessageTimeMillis = result.sourceMessageTimeMillis,
-                    discussionTrailJson = trailJson,
                     alarmSet = false,
-                    alarmTimeMillis = null,
-                    updatedAtMillis = nowMillis
+                    alarmTimeMillis = null
                 )
                 meetingNoteDao.update(updated)
-                if (wasAlarmSet) {
-                    notificationHelper.showMeetingCancelledNotice(updated)
-                }
+                if (activeEntity.status == MeetingStatus.CONFIRMED.name) notifier.showPlanCancelled(updated)
                 onMeetingChanged()
                 updated
             }
 
-            MeetingStatus.EXPIRED -> null
+            MeetingStatus.EXPIRED, null -> null
         }
+    }
+
+    /** The stored plan a confirmed time belongs to; null means it is a new plan. */
+    private fun findPlanToUpdate(
+        activeEntity: MeetingNoteEntity?,
+        openPlans: List<MeetingNoteEntity>,
+        title: String,
+        planMillis: Long
+    ): MeetingNoteEntity? {
+        val confirmed = openPlans.filter { it.status == MeetingStatus.CONFIRMED.name }
+        confirmed.firstOrNull { it.meetingTimeMillis == planMillis && (it.id == activeEntity?.id || it.title == title) }
+            ?.let { return it }
+        if (activeEntity == null || activeEntity.status == MeetingStatus.CONFIRMED.name) return activeEntity
+
+        // A settled discussion may have been about moving a plan that was already agreed
+        fun day(millis: Long) = Instant.ofEpochMilli(millis).atZone(zoneId).toLocalDate()
+        val sameTitle = confirmed.filter { it.title == title }
+        val proposedMove = MOVE_PROPOSAL.containsMatchIn(
+            TurkishTextUtils.asciiFoldTr(activeEntity.sourceMessageText + " " + activeEntity.discussionTrailJson)
+        )
+        return sameTitle.firstOrNull { plan -> plan.meetingTimeMillis?.let { day(it) == day(planMillis) } == true }
+            ?: sameTitle.firstOrNull().takeIf { proposedMove }
+            ?: activeEntity
+    }
+
+    private fun MeetingNoteEntity.toContext(): ActiveMeetingContext? {
+        val planStatus = MeetingStatus.fromStringOrNull(status) ?: return null
+        return ActiveMeetingContext(
+            id = id,
+            title = title,
+            status = planStatus,
+            candidateTimes = decodeStringList(candidateTimesJson),
+            meetingTimeMillis = meetingTimeMillis,
+            isAllDay = isAllDay,
+            lastActivityMillis = sourceMessageTimeMillis.takeIf { it > 0L }
+        )
     }
 
     private fun decodeStringList(rawJson: String): List<String> {
@@ -431,5 +452,10 @@ class MeetingIngestionCoordinator(
         } catch (_: Exception) {
             emptyList()
         }
+    }
+
+    private companion object {
+        const val STALE_DISCUSSION_MILLIS = 48 * 3600_000L
+        val MOVE_PROPOSAL = Regex("""(?<![a-z])(?:alalim|kaydiralim|erteleyelim|cekelim|kaydirsak|alsak|ertelesek)(?![a-z])""")
     }
 }

@@ -73,12 +73,12 @@ object WidgetUpdater {
         val meetingTitle: String
         val meetingSub: String
         if (nextMeeting != null && nextMeeting.meetingTimeMillis != null) {
-            val dt = TurkishTextUtils.formatDateTimeShort(nextMeeting.meetingTimeMillis, zoneId)
-            val cd = formatCompactCountdown(nextMeeting.meetingTimeMillis, now)
+            val dt = TurkishTextUtils.formatPlanWhen(nextMeeting.meetingTimeMillis, nextMeeting.isAllDay, now, zoneId)
+            val cd = if (nextMeeting.isAllDay) "gün boyu" else formatCompactCountdown(nextMeeting.meetingTimeMillis, now)
             meetingTitle = "${nextMeeting.title} · $dt"
             meetingSub = "${nextMeeting.groupDisplayName} · $cd"
         } else {
-            meetingTitle = "Yaklaşan toplantı yok"
+            meetingTitle = "Yaklaşan plan yok"
             meetingSub = "WhatsApp takibi aktif"
         }
 

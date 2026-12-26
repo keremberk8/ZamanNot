@@ -64,9 +64,21 @@ class AppContainer(private val context: Context) {
         trackedGroupDao = trackedGroupDao,
         chatMessageDao = chatMessageDao,
         meetingNoteDao = meetingNoteDao,
-        appPreferences = appPreferences,
+        getSettings = { appPreferences.getSettings() },
+        ensureTrackingStart = { appPreferences.ensureGlobalEnabledTimestamp(it) },
         hybridAnalyzer = hybridMeetingAnalyzer,
-        notificationHelper = notificationHelper,
+        offlineAnalyzer = offlineAnalyzer,
+        notifier = notificationHelper,
+        onScheduleReminder = { plan, leadMinutes ->
+            AlarmScheduler.createAndScheduleMeetingAlarm(
+                context = context,
+                alarmDao = alarmDao,
+                meetingNoteDao = meetingNoteDao,
+                meeting = plan,
+                requestedLeadMinutes = leadMinutes
+            )
+            meetingNoteDao.getById(plan.id) ?: plan
+        },
         onCancelMeetingAlarm = { meetingId ->
             val existingAlarm = alarmDao.getBySource(AlarmScheduler.SOURCE_MEETING, meetingId.toString())
             if (existingAlarm != null) {

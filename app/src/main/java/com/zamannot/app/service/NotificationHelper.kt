@@ -15,12 +15,14 @@ import com.zamannot.app.MainActivity
 import com.zamannot.app.R
 import com.zamannot.app.data.db.MeetingNoteEntity
 import com.zamannot.app.data.db.NotionTaskEntity
+import com.zamannot.app.domain.TurkishTextUtils
 
-class NotificationHelper(private val context: Context) {
+class NotificationHelper(private val context: Context) : PlanNotifier {
     private val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
     companion object {
         const val CHANNEL_MEETING_CONFIRMED = "channel_meeting_confirmed"
+        const val CHANNEL_POSSIBLE_PLAN = "channel_possible_plan"
         const val CHANNEL_NOTION_TASKS = "channel_notion_tasks"
         const val CHANNEL_NOTION_DEADLINE = "channel_notion_deadline"
         const val CHANNEL_EXACT_ALARM = "channel_exact_alarm"
@@ -36,6 +38,10 @@ class NotificationHelper(private val context: Context) {
 
         const val ACTION_SET_MEETING_ALARM = "com.zamannot.app.ACTION_SET_MEETING_ALARM"
         const val ACTION_SET_NOTION_ALARM = "com.zamannot.app.ACTION_SET_NOTION_ALARM"
+        const val ACTION_REMOVE_PLAN_ALARM = "com.zamannot.app.ACTION_REMOVE_PLAN_ALARM"
+        const val ACTION_DISMISS_PLAN = "com.zamannot.app.ACTION_DISMISS_PLAN"
+        const val ACTION_CONFIRM_CANDIDATE = "com.zamannot.app.ACTION_CONFIRM_CANDIDATE"
+        const val EXTRA_CANDIDATE = "extra_candidate"
         const val EXTRA_LEAD_MINUTES = "extra_lead_minutes"
         const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
 
@@ -57,6 +63,14 @@ class NotificationHelper(private val context: Context) {
         ).apply {
             description = context.getString(R.string.channel_meeting_confirmed_desc)
             enableVibration(true)
+        }
+
+        val possiblePlanChannel = NotificationChannel(
+            CHANNEL_POSSIBLE_PLAN,
+            context.getString(R.string.channel_possible_plan_name),
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = context.getString(R.string.channel_possible_plan_desc)
         }
 
         val notionChannel = NotificationChannel(
@@ -129,6 +143,7 @@ class NotificationHelper(private val context: Context) {
         manager.createNotificationChannels(
             listOf(
                 meetingChannel,
+                possiblePlanChannel,
                 notionChannel,
                 notionDeadlineChannel,
                 exactAlarmChannel,
@@ -139,104 +154,113 @@ class NotificationHelper(private val context: Context) {
         )
     }
 
-    fun showMeetingConfirmedPrompt(
-        meeting: MeetingNoteEntity,
-        formattedTime: String,
-        isReschedule: Boolean
-    ) {
-        val notificationId = 2000 + (meeting.id.toInt() and 0x0FFF)
-        val title = if (isReschedule) {
-            "Toplantı Saati Güncellendi: $formattedTime"
-        } else {
-            "Toplantı Saati Kesinleşti: $formattedTime"
-        }
-        val body = "${meeting.groupDisplayName} · ${meeting.sourceSender}: \"${meeting.sourceMessageText}\""
+    // Every state of a plan shares one notification, so a change replaces the outdated text
+    private fun planNotificationId(plan: MeetingNoteEntity): Int = 2000 + (plan.id.toInt() and 0x07FF)
 
+    private fun planAction(
+        plan: MeetingNoteEntity,
+        slot: Int,
+        action: String,
+        configure: Intent.() -> Unit = {}
+    ): PendingIntent {
+        val notificationId = planNotificationId(plan)
+        val intent = Intent(context, AlarmActionReceiver::class.java).apply {
+            this.action = action
+            putExtra(AlarmScheduler.EXTRA_MEETING_ID, plan.id)
+            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+            configure()
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            notificationId * 10 + slot,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun planBuilder(plan: MeetingNoteEntity, channel: String): NotificationCompat.Builder {
         val openIntent = Intent(context, MainActivity::class.java).apply {
             putExtra(EXTRA_OPEN_TAB, TAB_MEETINGS)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val openPending = PendingIntent.getActivity(
             context,
-            notificationId,
+            planNotificationId(plan),
             openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-
-        val alarmNowIntent = Intent(context, AlarmActionReceiver::class.java).apply {
-            action = ACTION_SET_MEETING_ALARM
-            putExtra(AlarmScheduler.EXTRA_MEETING_ID, meeting.id)
-            putExtra(EXTRA_LEAD_MINUTES, 0)
-            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
-        }
-        val alarmNowPending = PendingIntent.getBroadcast(
-            context,
-            notificationId * 10 + 1,
-            alarmNowIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val alarm15Intent = Intent(context, AlarmActionReceiver::class.java).apply {
-            action = ACTION_SET_MEETING_ALARM
-            putExtra(AlarmScheduler.EXTRA_MEETING_ID, meeting.id)
-            putExtra(EXTRA_LEAD_MINUTES, 15)
-            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
-        }
-        val alarm15Pending = PendingIntent.getBroadcast(
-            context,
-            notificationId * 10 + 2,
-            alarm15Intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val builder = NotificationCompat.Builder(context, CHANNEL_MEETING_CONFIRMED)
+        return NotificationCompat.Builder(context, channel)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(title)
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText("$body\n\nZamanNot alarmı kurmak ister misin?"))
-            .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_EVENT)
             .setContentIntent(openPending)
             .setAutoCancel(true)
-            .addAction(0, "Alarm Kur", alarmNowPending)
-            .addAction(0, "15 dk Önce", alarm15Pending)
+    }
 
-        if (meeting.meetingUrl.isNotBlank()) {
-            val joinIntent = Intent(Intent.ACTION_VIEW, Uri.parse(meeting.meetingUrl))
+    private fun quoteOf(plan: MeetingNoteEntity): String =
+        "${plan.groupDisplayName} · ${plan.sourceSender}: \"${plan.sourceMessageText}\""
+
+    override fun showPlanConfirmed(plan: MeetingNoteEntity, isReschedule: Boolean) {
+        val planMillis = plan.meetingTimeMillis ?: return
+        val now = System.currentTimeMillis()
+        val zoneId = java.time.ZoneId.systemDefault()
+        val whenText = TurkishTextUtils.formatPlanWhen(planMillis, plan.isAllDay, now, zoneId)
+        val alarmMillis = plan.alarmTimeMillis?.takeIf { plan.alarmSet }
+        val alarmLine = if (alarmMillis != null) {
+            "Alarm kuruldu: ${TurkishTextUtils.formatPlanWhen(alarmMillis, false, now, zoneId)}"
+        } else {
+            "Alarm kurulu değil"
+        }
+
+        val builder = planBuilder(plan, CHANNEL_MEETING_CONFIRMED)
+            .setContentTitle((if (isReschedule) "Değişti: " else "") + "${plan.title} · $whenText")
+            .setContentText(alarmLine)
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$alarmLine\n${quoteOf(plan)}"))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+
+        if (alarmMillis != null) {
+            builder.addAction(0, "Alarmı Kaldır", planAction(plan, 1, ACTION_REMOVE_PLAN_ALARM))
+        } else {
+            builder.addAction(0, "Alarm Kur", planAction(plan, 2, ACTION_SET_MEETING_ALARM) {
+                putExtra(EXTRA_LEAD_MINUTES, plan.alarmLeadMinutes)
+            })
+        }
+        builder.addAction(0, "Plan Değil", planAction(plan, 4, ACTION_DISMISS_PLAN))
+
+        if (plan.meetingUrl.isNotBlank()) {
             val joinPending = PendingIntent.getActivity(
                 context,
-                notificationId * 10 + 3,
-                joinIntent,
+                planNotificationId(plan) * 10 + 3,
+                Intent(Intent.ACTION_VIEW, Uri.parse(plan.meetingUrl)),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
             builder.addAction(0, "Katıl", joinPending)
         }
-
-        notifySafe(notificationId, builder.build())
+        notifySafe(planNotificationId(plan), builder.build())
     }
 
-    fun showMeetingCancelledNotice(meeting: MeetingNoteEntity) {
-        val notificationId = 2500 + (meeting.id.toInt() and 0x0FFF)
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            putExtra(EXTRA_OPEN_TAB, TAB_MEETINGS)
-            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+    override fun showPossiblePlan(plan: MeetingNoteEntity, candidates: List<String>) {
+        val builder = planBuilder(plan, CHANNEL_POSSIBLE_PLAN)
+            .setContentTitle("Kesin mi? ${plan.title} · ${candidates.joinToString(" / ")}")
+            .setContentText(quoteOf(plan))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(quoteOf(plan)))
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+        candidates.takeLast(2).forEachIndexed { index, label ->
+            builder.addAction(0, "$label kesin", planAction(plan, 5 + index, ACTION_CONFIRM_CANDIDATE) {
+                putExtra(EXTRA_CANDIDATE, label)
+            })
         }
-        val openPending = PendingIntent.getActivity(
-            context,
-            notificationId,
-            openIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        builder.addAction(0, "Plan Değil", planAction(plan, 4, ACTION_DISMISS_PLAN))
+        notifySafe(planNotificationId(plan), builder.build())
+    }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_MEETING_CONFIRMED)
-            .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Toplantı İptal Edildi: ${meeting.title}")
-            .setContentText("${meeting.groupDisplayName} · ${meeting.sourceSender}: \"${meeting.sourceMessageText}\"")
+    override fun showPlanCancelled(plan: MeetingNoteEntity) {
+        val notification = planBuilder(plan, CHANNEL_MEETING_CONFIRMED)
+            .setContentTitle("İptal edildi: ${plan.title}")
+            .setContentText("Bu plan için alarm çalmayacak.")
+            .setStyle(NotificationCompat.BigTextStyle().bigText("Bu plan için alarm çalmayacak.\n${quoteOf(plan)}"))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
-            .setContentIntent(openPending)
-            .setAutoCancel(true)
             .build()
-        notifySafe(notificationId, notification)
+        notifySafe(planNotificationId(plan), notification)
     }
 
     fun showNotionTaskNotification(
@@ -481,30 +505,30 @@ class NotificationHelper(private val context: Context) {
         val zoneId = java.time.ZoneId.systemDefault()
         val lines = mutableListOf<String>()
         if (meetingsToday.isNotEmpty()) {
-            lines.add("• Toplantılar (${meetingsToday.size}):")
+            lines.add("• Planlar (${meetingsToday.size}):")
             meetingsToday.take(4).forEach { m ->
-                val t = m.meetingTimeMillis?.let { com.zamannot.app.domain.TurkishTextUtils.formatTimeShort(it, zoneId) } ?: "--:--"
+                val t = m.meetingTimeMillis?.takeIf { !m.isAllDay }?.let { TurkishTextUtils.formatTimeShort(it, zoneId) } ?: "Bugün"
                 lines.add("  $t ${m.title} (${m.groupDisplayName})")
             }
         }
         if (notionDueToday.isNotEmpty()) {
             lines.add("• Bugün biten Notion görevleri (${notionDueToday.size}):")
             notionDueToday.take(4).forEach { n ->
-                val t = n.dueTimeMillis?.let { com.zamannot.app.domain.TurkishTextUtils.formatTimeShort(it, zoneId) } ?: "--:--"
+                val t = n.dueTimeMillis?.let { TurkishTextUtils.formatTimeShort(it, zoneId) } ?: "--:--"
                 lines.add("  $t ${n.title}")
             }
         }
         if (eventsToday.isNotEmpty()) {
             lines.add("• Kişisel etkinlikler (${eventsToday.size}):")
             eventsToday.take(3).forEach { e ->
-                val t = com.zamannot.app.domain.TurkishTextUtils.formatTimeShort(e.startTimeMillis, zoneId)
+                val t = TurkishTextUtils.formatTimeShort(e.startTimeMillis, zoneId)
                 lines.add("  $t ${e.title}")
             }
         }
 
         val summary = buildString {
             val parts = mutableListOf<String>()
-            if (meetingsToday.isNotEmpty()) parts.add("${meetingsToday.size} toplantı")
+            if (meetingsToday.isNotEmpty()) parts.add("${meetingsToday.size} plan")
             if (notionDueToday.isNotEmpty()) parts.add("${notionDueToday.size} Notion bitişi")
             if (eventsToday.isNotEmpty()) parts.add("${eventsToday.size} etkinlik")
             append("Bugün: ")
@@ -538,7 +562,7 @@ class NotificationHelper(private val context: Context) {
         return NotificationCompat.Builder(context, CHANNEL_MONITORING)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle("ZamanNot aktif")
-            .setContentText("WhatsApp toplantıları ve Notion görevleri ($intervalMinutes dk aralıkla) izleniyor.")
+            .setContentText("WhatsApp planları ve Notion görevleri ($intervalMinutes dk aralıkla) izleniyor.")
             .setOngoing(true)
             .setContentIntent(openPending)
             .setPriority(NotificationCompat.PRIORITY_LOW)

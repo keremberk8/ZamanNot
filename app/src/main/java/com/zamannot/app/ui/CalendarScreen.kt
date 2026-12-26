@@ -137,6 +137,7 @@ fun CalendarScreen(
     onAddPersonalEvent: (title: String, notes: String, startTimeMillis: Long, createAlarm: Boolean, leadMinutes: Int, repeatDaysMask: Int) -> Unit,
     onDeletePersonalEvent: (CalendarEventEntity) -> Unit,
     onSetMeetingAlarm: (MeetingNoteEntity, Int) -> Unit,
+    onRemoveMeetingAlarm: (MeetingNoteEntity) -> Unit,
     onSetNotionAlarm: (NotionTaskEntity) -> Unit,
     onToggleNotionCompleted: (String, Boolean) -> Unit,
     onToggleAlarmEnabled: (AlarmEntity, Boolean) -> Unit,
@@ -372,7 +373,7 @@ fun CalendarScreen(
                                 .fillMaxWidth()
                                 .padding(top = 2.dp)
                         ) {
-                            LegendDotItem(color = extended.meetingAccent, label = "Toplantı")
+                            LegendDotItem(color = extended.meetingAccent, label = "Plan")
                             LegendDotItem(color = extended.notionAccent, label = "Notion Bitiş")
                             LegendDotItem(color = extended.personalAccent, label = "Kişisel / Alarm")
                         }
@@ -468,7 +469,13 @@ fun CalendarScreen(
                             CalendarMeetingRow(
                                 meeting = entry.meeting,
                                 timeMillis = entry.sortMillis,
-                                onSetAlarm = { onSetMeetingAlarm(entry.meeting, defaultLeadMinutes) }
+                                onToggleAlarm = {
+                                    if (entry.meeting.alarmSet) {
+                                        onRemoveMeetingAlarm(entry.meeting)
+                                    } else {
+                                        onSetMeetingAlarm(entry.meeting, defaultLeadMinutes)
+                                    }
+                                }
                             )
                         }
 
@@ -633,11 +640,11 @@ private fun LegendDotItem(color: Color, label: String) {
 private fun CalendarMeetingRow(
     meeting: MeetingNoteEntity,
     timeMillis: Long,
-    onSetAlarm: () -> Unit
+    onToggleAlarm: () -> Unit
 ) {
     val context = LocalContext.current
     val extended = ZamanNotThemeTokens.colors
-    val timeLabel = TurkishTextUtils.formatTimeShort(timeMillis, TR_ZONE_CAL)
+    val timeLabel = if (meeting.isAllDay) "Gün boyu" else TurkishTextUtils.formatTimeShort(timeMillis, TR_ZONE_CAL)
 
     AgendaCardShell(accentColor = extended.meetingAccent) {
         Row(
@@ -654,14 +661,14 @@ private fun CalendarMeetingRow(
                 )
                 Surface(shape = RoundedCornerShape(50), color = extended.meetingContainer) {
                     Text(
-                        text = "WhatsApp Toplantı",
+                        text = "WhatsApp planı",
                         style = MaterialTheme.typography.labelSmall,
                         color = extended.onMeetingContainer,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
                     )
                 }
             }
-            TextButton(onClick = onSetAlarm, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+            TextButton(onClick = onToggleAlarm, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
                 Icon(
                     imageVector = if (meeting.alarmSet) Icons.Filled.AlarmOn else Icons.Filled.Alarm,
                     contentDescription = null,

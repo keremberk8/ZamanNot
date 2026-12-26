@@ -75,9 +75,9 @@ interface MeetingNoteDao {
 
     @Query(
         "SELECT * FROM meeting_notes WHERE groupKey = :groupKey " +
-            "AND status IN ('DISCUSSING', 'CONFIRMED') ORDER BY updatedAtMillis DESC LIMIT 1"
+            "AND status IN ('DISCUSSING', 'CONFIRMED') ORDER BY updatedAtMillis DESC, id DESC"
     )
-    suspend fun getLatestActiveForGroup(groupKey: String): MeetingNoteEntity?
+    suspend fun getActiveForGroup(groupKey: String): List<MeetingNoteEntity>
 
     @Query("SELECT * FROM meeting_notes WHERE status IN ('CONFIRMED', 'DISCUSSING')")
     suspend fun getAllActive(): List<MeetingNoteEntity>
@@ -99,6 +99,9 @@ interface MeetingNoteDao {
             "WHERE status = 'CONFIRMED' AND meetingTimeMillis IS NOT NULL AND meetingTimeMillis < :expireThresholdMillis"
     )
     suspend fun expirePastMeetings(nowMillis: Long, expireThresholdMillis: Long): Int
+
+    @Query("UPDATE meeting_notes SET status = 'EXPIRED' WHERE status = 'DISCUSSING' AND updatedAtMillis < :staleBeforeMillis")
+    suspend fun expireStaleDiscussions(staleBeforeMillis: Long): Int
 
     @Query(
         "UPDATE meeting_notes SET alarmSet = :alarmSet, alarmTimeMillis = :alarmTimeMillis, " +

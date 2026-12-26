@@ -225,22 +225,25 @@ private fun ZamanNotAppScaffold(
                         icon = { Icon(Icons.Filled.CalendarMonth, contentDescription = null) },
                         label = { Text("Takvim") }
                     )
-                    NavigationBarItem(
-                        selected = selectedTab == NotificationHelper.TAB_NOTION,
-                        onClick = { selectedTab = NotificationHelper.TAB_NOTION },
-                        icon = {
-                            BadgedBox(
-                                badge = {
-                                    if (unreadNotionCount > 0) {
-                                        Badge { Text(unreadNotionCount.coerceAtMost(99).toString()) }
+                    // Notion is optional; it only takes a tab once it is connected
+                    if (settings.hasNotionToken || notionTasks.isNotEmpty()) {
+                        NavigationBarItem(
+                            selected = selectedTab == NotificationHelper.TAB_NOTION,
+                            onClick = { selectedTab = NotificationHelper.TAB_NOTION },
+                            icon = {
+                                BadgedBox(
+                                    badge = {
+                                        if (unreadNotionCount > 0) {
+                                            Badge { Text(unreadNotionCount.coerceAtMost(99).toString()) }
+                                        }
                                     }
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Assignment, contentDescription = null)
                                 }
-                            ) {
-                                Icon(Icons.AutoMirrored.Filled.Assignment, contentDescription = null)
-                            }
-                        },
-                        label = { Text("Notion") }
-                    )
+                            },
+                            label = { Text("Notion") }
+                        )
+                    }
                     NavigationBarItem(
                         selected = selectedTab == NotificationHelper.TAB_SETTINGS,
                         onClick = { selectedTab = NotificationHelper.TAB_SETTINGS },
@@ -263,8 +266,10 @@ private fun ZamanNotAppScaffold(
                     notionTasks = notionTasks,
                     settings = settings,
                     permissions = permissions,
+                    lastMessageMillis = groups.maxOfOrNull { it.lastMessageTimeMillis } ?: 0L,
                     decodeCandidates = viewModel::decodeStringList,
                     onSetAlarm = viewModel::setMeetingAlarm,
+                    onRemoveAlarm = viewModel::removeMeetingAlarm,
                     onUpdateNote = viewModel::updateMeetingNoteText,
                     onManualConfirm = viewModel::manuallyConfirmDiscussingMeeting,
                     onDeleteMeeting = viewModel::deleteMeeting,
@@ -285,6 +290,7 @@ private fun ZamanNotAppScaffold(
                     onAddPersonalEvent = viewModel::addPersonalCalendarEvent,
                     onDeletePersonalEvent = viewModel::deletePersonalCalendarEvent,
                     onSetMeetingAlarm = viewModel::setMeetingAlarm,
+                    onRemoveMeetingAlarm = viewModel::removeMeetingAlarm,
                     onSetNotionAlarm = viewModel::setNotionTaskAlarm,
                     onToggleNotionCompleted = viewModel::toggleNotionTaskCompleted,
                     onToggleAlarmEnabled = viewModel::toggleAlarm,
@@ -343,6 +349,7 @@ private fun ZamanNotAppScaffold(
                     onSaveGemini = viewModel::saveGeminiSettings,
                     onVerifyGeminiConnection = viewModel::verifyGeminiConnection,
                     onSetDefaultLeadMinutes = viewModel::setDefaultAlarmLeadMinutes,
+                    onSetAutoReminder = viewModel::setAutoReminderEnabled,
                     onSetDailyBriefing = viewModel::setDailyBriefing,
                     onToggleForegroundMonitoring = viewModel::toggleForegroundMonitoring
                 )

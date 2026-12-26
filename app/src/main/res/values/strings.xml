@@ -2,8 +2,10 @@
 <resources>
     <string name="app_name">ZamanNot</string>
     <string name="notification_listener_label">ZamanNot WhatsApp Takip</string>
-    <string name="channel_meeting_confirmed_name">Kesinleşen Toplantılar</string>
-    <string name="channel_meeting_confirmed_desc">Takip edilen WhatsApp grup ve kişilerinde saati kesinleşen toplantılar için alarm önerisi bildirimleri</string>
+    <string name="channel_meeting_confirmed_name">Kesinleşen Planlar</string>
+    <string name="channel_meeting_confirmed_desc">Takip edilen WhatsApp grup ve kişilerinde kesinleşen, değişen veya iptal edilen planlar ve kurulan alarmları</string>
+    <string name="channel_possible_plan_name">Olası Planlar</string>
+    <string name="channel_possible_plan_desc">Saati konuşulan ama henüz kesinleşmeyen planlar</string>
     <string name="channel_notion_tasks_name">Notion Görevleri</string>
     <string name="channel_notion_tasks_desc">Notion çalışma alanındaki yeni görevler ve sana atanan veya ilgi alanınla eşleşen öncelikli görevler</string>
     <string name="channel_notion_deadline_name">Notion Bitiş Hatırlatıcıları</string>

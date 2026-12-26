@@ -386,6 +386,8 @@ class GeminiMeetingAnalyzer(
             7. source_message_index alanı, kararı/saati bildiren GERÇEK mesajın 0-tabanlı indeksidir.
             8. Toplantıyla veya etkinlik saatiyle ilgisi olmayan normal sohbetler -> status="NONE".
             10. "yarın", "bugün", "cuma" gibi göreli ifadeleri, geçtiği MESAJIN kendi tarihine göre hesapla (şu anki zamana göre değil).
+            11. "toplantı" kelimesi geçmese de gün ve saati belli ortak planları (maç, yemek, yolculuk, doktor, "yarın 8'de bizde") tespit et. Kişinin sadece kendi gününü anlatması ("5'te çıkıyorum") plan DEĞİLDİR.
+            12. Sohbette birden çok plan olabilir; yalnızca SON mesajın ilgilendiği planı döndür. Son mesaj hiçbir planı değiştirmiyorsa status="NONE".
             $keywordLine
         """.trimIndent()
 
@@ -395,7 +397,7 @@ class GeminiMeetingAnalyzer(
         }.joinToString("\n")
 
         val activeInfo = if (activeMeeting != null) {
-            "Aktif toplantı: başlık='${activeMeeting.title}', durum=${activeMeeting.status.name}, aday_saatler=${activeMeeting.candidateTimes}"
+            "Aktif toplantı: başlık='${activeMeeting.title}', durum=${activeMeeting.status.name}, zamanı=${activeMeeting.meetingTimeMillis?.let { Instant.ofEpochMilli(it).atZone(zoneId).format(isoFormatter) } ?: "belli değil"}${if (activeMeeting.isAllDay) " (sadece gün belli, saat bilinmiyor)" else ""}, aday_saatler=${activeMeeting.candidateTimes}"
         } else {
             "Aktif toplantı yok."
         }

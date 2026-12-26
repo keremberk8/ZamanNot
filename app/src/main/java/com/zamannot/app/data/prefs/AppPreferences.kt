@@ -32,6 +32,7 @@ data class AppSettings(
     val geminiModel: String = DEFAULT_GEMINI_MODEL,
     val aiEnabled: Boolean = false,
     val defaultAlarmLeadMinutes: Int = 15,
+    val autoReminderEnabled: Boolean = true,
     val foregroundMonitoringEnabled: Boolean = false,
     val whatsAppTrackAll: Boolean = true,
     val whatsAppKeywords: Set<String> = DEFAULT_WHATSAPP_KEYWORDS,
@@ -117,6 +118,7 @@ class AppPreferences(private val context: Context) {
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
         val AI_ENABLED = booleanPreferencesKey("ai_enabled")
         val DEFAULT_ALARM_LEAD = intPreferencesKey("default_alarm_lead_min")
+        val AUTO_REMINDER = booleanPreferencesKey("auto_reminder_enabled")
         val FOREGROUND_MONITORING = booleanPreferencesKey("foreground_monitoring_enabled")
         val WHATSAPP_TRACK_ALL = booleanPreferencesKey("whatsapp_track_all")
         val WHATSAPP_KEYWORDS = stringSetPreferencesKey("whatsapp_keywords")
@@ -149,6 +151,7 @@ class AppPreferences(private val context: Context) {
             geminiModel = prefs[Keys.GEMINI_MODEL] ?: AppSettings.DEFAULT_GEMINI_MODEL,
             aiEnabled = prefs[Keys.AI_ENABLED] ?: decryptedGeminiKey.isNotBlank(),
             defaultAlarmLeadMinutes = prefs[Keys.DEFAULT_ALARM_LEAD] ?: 15,
+            autoReminderEnabled = prefs[Keys.AUTO_REMINDER] ?: true,
             foregroundMonitoringEnabled = prefs[Keys.FOREGROUND_MONITORING] ?: false,
             whatsAppTrackAll = prefs[Keys.WHATSAPP_TRACK_ALL] ?: true,
             whatsAppKeywords = prefs[Keys.WHATSAPP_KEYWORDS] ?: AppSettings.DEFAULT_WHATSAPP_KEYWORDS,
@@ -252,6 +255,12 @@ class AppPreferences(private val context: Context) {
     suspend fun setDefaultAlarmLeadMinutes(minutes: Int) {
         context.dataStore.edit { prefs ->
             prefs[Keys.DEFAULT_ALARM_LEAD] = minutes
+        }
+    }
+
+    suspend fun setAutoReminderEnabled(enabled: Boolean) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.AUTO_REMINDER] = enabled
         }
     }
 

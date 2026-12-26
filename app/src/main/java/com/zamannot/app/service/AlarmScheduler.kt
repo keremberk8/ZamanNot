@@ -13,6 +13,8 @@ import com.zamannot.app.data.db.MeetingNoteDao
 import com.zamannot.app.data.db.MeetingNoteEntity
 import com.zamannot.app.data.db.NotionTaskDao
 import com.zamannot.app.data.db.NotionTaskEntity
+import com.zamannot.app.domain.ReminderPlanner
+import com.zamannot.app.domain.TurkishTextUtils
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -156,7 +158,7 @@ object AlarmScheduler {
         alarmDao: AlarmDao,
         meetingNoteDao: MeetingNoteDao,
         meeting: MeetingNoteEntity,
-        leadMinutes: Int,
+        requestedLeadMinutes: Int,
         vibrate: Boolean = true,
         snoozeMinutes: Int = 10
     ): AlarmScheduleResult {
@@ -167,6 +169,13 @@ object AlarmScheduler {
             return AlarmScheduleResult(false, 0L, "Geçmiş toplantıya alarm kurulamaz.")
         }
 
+        // A day-only plan ends at 23:59, so a lead time counted from there would ring at midnight
+        val leadMinutes = if (meeting.isAllDay) {
+            ReminderPlanner.leadMinutes(meetingMillis, true, requestedLeadMinutes, now, zoneId)
+                ?: return AlarmScheduleResult(false, 0L, "Bu günün hatırlatma saati geçti; saat belli olunca alarm kurabilirsin.")
+        } else {
+            requestedLeadMinutes
+        }
         val rawTrigger = meetingMillis - leadMinutes * 60_000L
         val triggerMillis = if (rawTrigger < now + 15_000L) {
             (now + 15_000L).coerceAtMost(meetingMillis)
@@ -182,7 +191,11 @@ object AlarmScheduler {
 
         // The alarm may be clamped closer to the meeting than the requested lead time
         val actualLead = (meetingMillis - triggerMillis + 30_000L) / 60_000L
-        val leadPrefix = if (actualLead > 0) "$actualLead dk sonra · " else ""
+        val leadPrefix = when {
+            meeting.isAllDay -> TurkishTextUtils.formatPlanWhen(meetingMillis, true, triggerMillis, zoneId) + " · "
+            actualLead > 0 -> "$actualLead dk sonra · "
+            else -> ""
+        }
         val quoteSnippet = meeting.sourceMessageText.trim().take(90)
         val subtitle = buildString {
             append(leadPrefix)
@@ -433,7 +446,7 @@ object AlarmScheduler {
                             id = meetingId,
                             alarmSet = false,
                             alarmTimeMillis = null,
-                            leadMinutes = 15,
+                            leadMinutes = meetingNoteDao.getById(meetingId)?.takeIf { !it.isAllDay }?.alarmLeadMinutes ?: 15,
                             updatedAtMillis = now
                         )
                     }
