@@ -34,9 +34,15 @@ interface AiMeetingAnalyzer {
         groupDisplayName: String,
         messages: List<AnalyzerMessage>,
         activeMeeting: ActiveMeetingContext?,
-        nowMillis: Long
+        nowMillis: Long,
+        customKeywords: Set<String> = emptySet()
     ): MeetingAnalysisResult?
 }
+
+class GeminiHttpException(
+    val statusCode: Int,
+    val rawBody: String
+) : IOException("Gemini API HTTP $statusCode: ${rawBody.take(240)}")
 
 class GeminiRestClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
@@ -44,10 +50,16 @@ class GeminiRestClient(
         .readTimeout(12, TimeUnit.SECONDS)
         .writeTimeout(10, TimeUnit.SECONDS)
         .build(),
-    private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true }
+    private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
+    private val primaryEndpoint: String = DEFAULT_PRIMARY_ENDPOINT,
+    private val fallbackEndpoint: String = DEFAULT_FALLBACK_ENDPOINT
 ) {
-    private val endpoint = "https://generativelanguage.googleapis.com/v1/interactions"
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    companion object {
+        const val DEFAULT_PRIMARY_ENDPOINT = "https://generativelanguage.googleapis.com/v1/interactions"
+        const val DEFAULT_FALLBACK_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/interactions"
+    }
 
     suspend fun callStructured(
         apiKey: String,
@@ -56,7 +68,7 @@ class GeminiRestClient(
         inputText: String,
         responseSchema: JsonObject
     ): String = withContext(Dispatchers.IO) {
-        val bodyObject = buildJsonObject {
+        val bodyString = buildJsonObject {
             put("model", model)
             put("store", false)
             put("system_instruction", systemInstruction)
@@ -69,27 +81,65 @@ class GeminiRestClient(
                     put("schema", responseSchema)
                 }
             )
-        }
+        }.toString()
 
+        try {
+            executePost(primaryEndpoint, apiKey, bodyString)
+        } catch (e: GeminiHttpException) {
+            if (e.statusCode == 404 && fallbackEndpoint.isNotBlank() && fallbackEndpoint != primaryEndpoint) {
+                executePost(fallbackEndpoint, apiKey, bodyString)
+            } else {
+                throw e
+            }
+        }
+    }
+
+    private fun executePost(endpointUrl: String, apiKey: String, bodyString: String): String {
         val request = Request.Builder()
-            .url(endpoint)
+            .url(endpointUrl)
             .addHeader("x-goog-api-key", apiKey.trim())
             .addHeader("Content-Type", "application/json")
-            .post(bodyObject.toString().toRequestBody(jsonMediaType))
+            .post(bodyString.toRequestBody(jsonMediaType))
             .build()
 
         httpClient.newCall(request).execute().use { response ->
             val rawBody = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw IOException("Gemini API HTTP ${response.code}: ${rawBody.take(240)}")
+                throw GeminiHttpException(response.code, rawBody)
             }
-            extractModelOutputText(rawBody)
+            return extractModelOutputText(rawBody)
+        }
+    }
+
+    internal fun formatConnectionError(error: Throwable, model: String): String {
+        return when (error) {
+            is GeminiHttpException -> when (error.statusCode) {
+                400, 401, 403 ->
+                    "Geçersiz veya yetkisiz Gemini API anahtarı (HTTP ${error.statusCode}). Anahtarınızı kontrol edin."
+                404 ->
+                    "Gemini modeli ($model) bulunamadı (HTTP 404). Farklı bir model seçin."
+                429 ->
+                    "Gemini API kota veya istek limiti doldu (HTTP 429). Kısa süre sonra tekrar deneyin."
+                in 500..599 ->
+                    "Gemini sunucusu geçici olarak yanıt vermiyor (HTTP ${error.statusCode})."
+                else ->
+                    "Gemini API hatası (HTTP ${error.statusCode})."
+            }
+            is java.net.SocketTimeoutException ->
+                "Gemini API bağlantısı zaman aşımına uğradı. İnternet bağlantınızı kontrol edin."
+            is java.net.UnknownHostException, is java.net.ConnectException ->
+                "İnternet bağlantısı kurulamadı. Ağınızı kontrol edip tekrar deneyin."
+            is IOException ->
+                error.message?.takeIf { it.isNotBlank() }?.let { "Bağlantı/ağ hatası: $it" }
+                    ?: "İnternet bağlantısı veya ağ hatası oluştu."
+            else ->
+                error.message?.takeIf { it.isNotBlank() } ?: "Bilinmeyen Gemini bağlantı hatası."
         }
     }
 
     internal fun extractModelOutputText(rawResponse: String): String {
         val root = json.parseToJsonElement(rawResponse).jsonObject
-        // Modern Interactions API v1: steps[] with trailing model_output step(s)
+        // Modern Interactions API v1 / v1beta: steps[] with trailing model_output step(s)
         val steps = root["steps"]?.jsonArray
         if (steps != null) {
             val collected = mutableListOf<String>()
@@ -132,6 +182,9 @@ class GeminiRestClient(
     }
 
     suspend fun testConnection(apiKey: String, model: String): Result<String> {
+        if (apiKey.isBlank()) {
+            return Result.failure(IllegalArgumentException("Gemini API anahtarı boş. Lütfen geçerli bir anahtar girin."))
+        }
         return try {
             val schema = buildJsonObject {
                 put("type", "object")
@@ -157,7 +210,7 @@ class GeminiRestClient(
             if (ok) Result.success("Gemini ($model) bağlı: $msg")
             else Result.failure(IllegalStateException("Beklenmeyen yanıt: $resultJson"))
         } catch (e: Exception) {
-            Result.failure(e)
+            Result.failure(IOException(formatConnectionError(e, model), e))
         }
     }
 
@@ -248,7 +301,7 @@ class GeminiRestClient(
 
 class GeminiMeetingAnalyzer(
     private val client: GeminiRestClient = GeminiRestClient(),
-    private val zoneId: ZoneId = ZoneId.of("Europe/Istanbul"),
+    private val zoneId: ZoneId = ZoneId.systemDefault(),
     private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true }
 ) : AiMeetingAnalyzer {
 
@@ -309,12 +362,19 @@ class GeminiMeetingAnalyzer(
         groupDisplayName: String,
         messages: List<AnalyzerMessage>,
         activeMeeting: ActiveMeetingContext?,
-        nowMillis: Long
+        nowMillis: Long,
+        customKeywords: Set<String>
     ): MeetingAnalysisResult? {
         if (messages.isEmpty()) return null
         val nowZdt = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
+        val cleanedKeywords = customKeywords.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        val keywordLine = if (cleanedKeywords.isNotEmpty()) {
+            "9. Kullanıcının özel takip anahtar kelimeleri: ${cleanedKeywords.joinToString(", ")}. Bu kelimelerden biriyle ilgili gelecek tarihli plan/sınav/etkinlik/teslim saatlerini de tespit et."
+        } else {
+            ""
+        }
         val systemInstruction = """
-            Sen WhatsApp grup mesajlarını analiz eden bir Türkçe toplantı ve etkinlik takip asistanısın.
+            Sen WhatsApp grup ve birebir sohbet mesajlarını analiz eden bir Türkçe toplantı ve etkinlik takip asistanısın.
             Kurallar:
             1. Şu anki tarih ve saat: ${nowZdt.format(isoFormatter)} (Saat dilimi: ${zoneId.id}).
             2. Geçmişte kalmış toplantıları ("dünkü toplantı", "geçen hafta", "yaptık bitti") veya geçmiş saatleri KESİNLİKLE yoksay -> status="NONE".
@@ -324,6 +384,7 @@ class GeminiMeetingAnalyzer(
             6. Mevcut toplantı iptal edildiyse status="CANCELLED" yap.
             7. source_message_index alanı, kararı/saati bildiren GERÇEK mesajın 0-tabanlı indeksidir.
             8. Toplantıyla veya etkinlik saatiyle ilgisi olmayan normal sohbetler -> status="NONE".
+            $keywordLine
         """.trimIndent()
 
         val messageLines = messages.mapIndexed { idx, msg ->
@@ -338,7 +399,7 @@ class GeminiMeetingAnalyzer(
         }
 
         val inputText = """
-            Grup: $groupDisplayName
+            Sohbet: $groupDisplayName
             $activeInfo
             
             Son mesajlar:

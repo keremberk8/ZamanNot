@@ -9,19 +9,19 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.zamannot.app.ZamanNotApplication
+import com.zamannot.app.data.db.AlarmEntity
+import com.zamannot.app.data.db.CalendarEventEntity
 import com.zamannot.app.data.db.MeetingNoteEntity
 import com.zamannot.app.data.db.NotionTaskEntity
 import com.zamannot.app.data.db.TrackedGroupEntity
+import com.zamannot.app.data.notion.NotionConnectionReport
 import com.zamannot.app.data.prefs.AppSettings
 import com.zamannot.app.domain.MeetingStatus
 import com.zamannot.app.domain.NotionUserInfo
 import com.zamannot.app.domain.TurkishTextUtils
 import com.zamannot.app.service.AlarmScheduler
 import com.zamannot.app.service.MonitoringForegroundService
-import com.zamannot.app.service.ParsedWhatsAppMessage
 import com.zamannot.app.service.WhatsAppNotificationListenerService
-import com.zamannot.app.service.WhatsAppNotificationParser
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -33,7 +33,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import java.time.Instant
-import java.time.LocalDateTime
 import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -42,6 +41,7 @@ data class PermissionSnapshot(
     val notificationAccessGranted: Boolean = false,
     val postNotificationsGranted: Boolean = true,
     val exactAlarmGranted: Boolean = true,
+    val fullScreenIntentGranted: Boolean = true,
     val ignoringBatteryOptimizations: Boolean = false,
     val isOnline: Boolean = false
 )
@@ -50,21 +50,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as ZamanNotApplication
     private val container = app.container
     private val json = Json { ignoreUnknownKeys = true }
-    private val zoneId = ZoneId.of("Europe/Istanbul")
+    private val zoneId: ZoneId get() = ZoneId.systemDefault()
 
     val settings: StateFlow<AppSettings> = container.appPreferences.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AppSettings())
 
-    val meetings: StateFlow<List<MeetingNoteEntity>> = container.database.meetingNoteDao().observeAll()
+    val meetings: StateFlow<List<MeetingNoteEntity>> = container.meetingNoteDao.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val notionTasks: StateFlow<List<NotionTaskEntity>> = container.database.notionTaskDao().observeAll()
+    val notionTasks: StateFlow<List<NotionTaskEntity>> = container.notionTaskDao.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
-    val unreadNotionCount: StateFlow<Int> = container.database.notionTaskDao().observeUnreadCount()
+    val unreadNotionCount: StateFlow<Int> = container.notionTaskDao.observeUnreadCount()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), 0)
 
-    val groups: StateFlow<List<TrackedGroupEntity>> = container.database.trackedGroupDao().observeAll()
+    val groups: StateFlow<List<TrackedGroupEntity>> = container.trackedGroupDao.observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val alarms: StateFlow<List<AlarmEntity>> = container.alarmDao.observeAll()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val calendarEvents: StateFlow<List<CalendarEventEntity>> = container.calendarEventDao.observeAll()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _permissions = MutableStateFlow(PermissionSnapshot())
@@ -73,14 +79,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isSyncingNotion = MutableStateFlow(false)
     val isSyncingNotion: StateFlow<Boolean> = _isSyncingNotion.asStateFlow()
 
-    private val _isTestingAi = MutableStateFlow(false)
-    val isTestingAi: StateFlow<Boolean> = _isTestingAi.asStateFlow()
+    private val _isCheckingAi = MutableStateFlow(false)
+    val isCheckingAi: StateFlow<Boolean> = _isCheckingAi.asStateFlow()
 
     private val _notionUsers = MutableStateFlow<List<NotionUserInfo>>(emptyList())
     val notionUsers: StateFlow<List<NotionUserInfo>> = _notionUsers.asStateFlow()
 
-    private val _simulatorLog = MutableStateFlow<List<String>>(emptyList())
-    val simulatorLog: StateFlow<List<String>> = _simulatorLog.asStateFlow()
+    private val _notionConnectionReport = MutableStateFlow<NotionConnectionReport?>(null)
+    val notionConnectionReport: StateFlow<NotionConnectionReport?> = _notionConnectionReport.asStateFlow()
 
     private val _snackbarMessages = MutableSharedFlow<String>()
     val snackbarMessages: SharedFlow<String> = _snackbarMessages.asSharedFlow()
@@ -89,7 +95,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         refreshPermissions()
         viewModelScope.launch {
             val now = System.currentTimeMillis()
-            container.database.meetingNoteDao().expirePastMeetings(now, now - 15 * 60_000L)
+            container.meetingNoteDao.expirePastMeetings(now, now - 15 * 60_000L)
         }
     }
 
@@ -103,6 +109,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             true
         }
         val exactAlarm = AlarmScheduler.canScheduleExactAlarms(ctx)
+        val fullScreenIntent = AlarmScheduler.canUseFullScreenIntent(ctx)
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val batteryExempt = pm?.isIgnoringBatteryOptimizations(ctx.packageName) ?: false
         val online = container.isNetworkAvailable()
@@ -110,6 +117,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             notificationAccessGranted = notifAccess,
             postNotificationsGranted = postGranted,
             exactAlarmGranted = exactAlarm,
+            fullScreenIntentGranted = fullScreenIntent,
             ignoringBatteryOptimizations = batteryExempt,
             isOnline = online
         )
@@ -130,23 +138,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Meetings Actions ---
     fun setMeetingAlarm(meeting: MeetingNoteEntity, leadMinutes: Int) {
         viewModelScope.launch {
-            val result = AlarmScheduler.scheduleOneTapMeetingAlarm(app, meeting, leadMinutes)
-            if (result.success) {
-                container.database.meetingNoteDao().markAlarmSet(
-                    id = meeting.id,
-                    alarmSet = true,
-                    alarmTimeMillis = result.alarmTimeMillis,
-                    leadMinutes = leadMinutes,
-                    updatedAtMillis = System.currentTimeMillis()
-                )
-            }
+            val result = AlarmScheduler.createAndScheduleMeetingAlarm(
+                context = app,
+                alarmDao = container.alarmDao,
+                meetingNoteDao = container.meetingNoteDao,
+                meeting = meeting,
+                leadMinutes = leadMinutes
+            )
             emitMessage(result.methodDescription)
         }
     }
 
     fun updateMeetingNoteText(meetingId: Long, newText: String) {
         viewModelScope.launch {
-            container.database.meetingNoteDao().updateNoteText(meetingId, newText.trim(), System.currentTimeMillis())
+            container.meetingNoteDao.updateNoteText(meetingId, newText.trim(), System.currentTimeMillis())
             emitMessage("Toplantı notu kaydedildi.")
         }
     }
@@ -155,7 +160,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val parsedMillis = parseCandidateLabelManual(candidateLabel)
             if (parsedMillis == null) {
-                emitMessage("Saat '$candidateLabel' çözümlenemedi veya geçmişte kaldı.")
+                emitMessage("Saat '$candidateLabel' çözümlenemedi.")
                 return@launch
             }
             val now = System.currentTimeMillis()
@@ -167,8 +172,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 noteText = "${meeting.groupDisplayName} · ${meeting.title} — $formatted (elle onaylandı)",
                 updatedAtMillis = now
             )
-            container.database.meetingNoteDao().update(updated)
-            emitMessage("Toplantı $formatted olarak onaylandı. İstersen tek tuşla alarm kurabilirsin.")
+            container.meetingNoteDao.update(updated)
+            emitMessage("Toplantı $formatted olarak kesinleştirildi.")
         }
     }
 
@@ -177,7 +182,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val hhmm = Regex("""(\d{1,2})[:.](\d{2})""").find(label) ?: return null
         val hour = hhmm.groupValues[1].toIntOrNull() ?: return null
         val minute = hhmm.groupValues[2].toIntOrNull() ?: return null
-        var candidate = nowZdt.toLocalDate().atTime(LocalTime.of(hour.coerceIn(0, 23), minute.coerceIn(0, 59))).atZone(zoneId)
+        var candidate = nowZdt.toLocalDate()
+            .atTime(LocalTime.of(hour.coerceIn(0, 23), minute.coerceIn(0, 59)))
+            .atZone(zoneId)
         if (candidate.isBefore(nowZdt)) {
             candidate = candidate.plusDays(1)
         }
@@ -186,8 +193,127 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun deleteMeeting(meetingId: Long) {
         viewModelScope.launch {
-            container.database.meetingNoteDao().deleteById(meetingId)
+            container.alarmDao.getBySource(AlarmScheduler.SOURCE_MEETING, meetingId.toString())?.let { linked ->
+                AlarmScheduler.deleteAlarm(
+                    context = app,
+                    alarmDao = container.alarmDao,
+                    alarmId = linked.id,
+                    meetingNoteDao = container.meetingNoteDao,
+                    notionTaskDao = container.notionTaskDao
+                )
+            }
+            container.meetingNoteDao.deleteById(meetingId)
             emitMessage("Kayıt silindi.")
+        }
+    }
+
+    // --- Standalone Built-in Alarms ---
+    fun addManualAlarm(title: String, subtitle: String, triggerTimeMillis: Long, vibrate: Boolean) {
+        viewModelScope.launch {
+            val result = AlarmScheduler.createAndScheduleManualAlarm(
+                context = app,
+                alarmDao = container.alarmDao,
+                title = title,
+                subtitle = subtitle,
+                triggerMillis = triggerTimeMillis,
+                vibrate = vibrate
+            )
+            emitMessage(result.methodDescription)
+        }
+    }
+
+    fun toggleAlarm(alarm: AlarmEntity, enabled: Boolean) {
+        viewModelScope.launch {
+            val result = AlarmScheduler.toggleAlarm(
+                context = app,
+                alarmDao = container.alarmDao,
+                alarmId = alarm.id,
+                enabled = enabled
+            )
+            emitMessage(result.methodDescription)
+        }
+    }
+
+    fun deleteAlarm(alarmId: Long) {
+        viewModelScope.launch {
+            AlarmScheduler.deleteAlarm(
+                context = app,
+                alarmDao = container.alarmDao,
+                alarmId = alarmId,
+                meetingNoteDao = container.meetingNoteDao,
+                notionTaskDao = container.notionTaskDao
+            )
+            emitMessage("Alarm silindi.")
+        }
+    }
+
+    // --- Standalone Built-in Calendar Events ---
+    fun addPersonalCalendarEvent(
+        title: String,
+        notes: String,
+        startTimeMillis: Long,
+        createAlarm: Boolean,
+        leadMinutes: Int
+    ) {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty()) return
+        viewModelScope.launch {
+            val now = System.currentTimeMillis()
+            var linkedAlarmId: Long? = null
+            var alarmNote = ""
+
+            if (createAlarm) {
+                val rawTrigger = startTimeMillis - leadMinutes * 60_000L
+                val triggerMillis = if (startTimeMillis > now && rawTrigger < now + 15_000L) {
+                    (now + 15_000L).coerceAtMost(startTimeMillis)
+                } else {
+                    rawTrigger
+                }
+                if (triggerMillis > now) {
+                    val res = AlarmScheduler.createAndScheduleManualAlarm(
+                        context = app,
+                        alarmDao = container.alarmDao,
+                        title = cleanTitle,
+                        subtitle = notes.trim().ifBlank { "Takvim etkinliği" },
+                        triggerMillis = triggerMillis,
+                        vibrate = true
+                    )
+                    if (res.success && res.alarmId > 0L) {
+                        linkedAlarmId = res.alarmId
+                        alarmNote = " ve alarm kuruldu"
+                    }
+                } else {
+                    alarmNote = " (geçmiş saat olduğu için alarm kurulmadı)"
+                }
+            }
+
+            container.calendarEventDao.insert(
+                CalendarEventEntity(
+                    title = cleanTitle,
+                    notes = notes.trim(),
+                    startTimeMillis = startTimeMillis,
+                    category = "PERSONAL",
+                    alarmId = linkedAlarmId,
+                    createdAtMillis = now
+                )
+            )
+            emitMessage("Etkinlik takvime eklendi$alarmNote.")
+        }
+    }
+
+    fun deletePersonalCalendarEvent(event: CalendarEventEntity) {
+        viewModelScope.launch {
+            event.alarmId?.let { alarmId ->
+                AlarmScheduler.deleteAlarm(
+                    context = app,
+                    alarmDao = container.alarmDao,
+                    alarmId = alarmId,
+                    meetingNoteDao = container.meetingNoteDao,
+                    notionTaskDao = container.notionTaskDao
+                )
+            }
+            container.calendarEventDao.deleteById(event.id)
+            emitMessage("Etkinlik silindi.")
         }
     }
 
@@ -207,41 +333,73 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun markNotionTaskRead(pageId: String) {
         viewModelScope.launch {
-            container.database.notionTaskDao().markRead(pageId)
+            container.notionTaskDao.markRead(pageId)
         }
     }
 
     fun markAllNotionRead() {
         viewModelScope.launch {
-            container.database.notionTaskDao().markAllRead()
+            container.notionTaskDao.markAllRead()
             emitMessage("Tüm Notion görevleri okundu olarak işaretlendi.")
+        }
+    }
+
+    fun toggleNotionTaskCompleted(pageId: String, completed: Boolean) {
+        viewModelScope.launch {
+            container.notionTaskDao.setCompleted(pageId, completed)
+            if (completed) {
+                container.notionTaskDao.markRead(pageId)
+            }
         }
     }
 
     fun setNotionTaskAlarm(task: NotionTaskEntity) {
         viewModelScope.launch {
             val lead = settings.value.defaultAlarmLeadMinutes
-            val res = AlarmScheduler.scheduleOneTapNotionAlarm(app, task, lead)
-            if (res.success) {
-                container.database.notionTaskDao().markAlarmSet(task.pageId, true)
-            }
+            val res = AlarmScheduler.createAndScheduleNotionAlarm(
+                context = app,
+                alarmDao = container.alarmDao,
+                notionTaskDao = container.notionTaskDao,
+                task = task,
+                leadMinutes = lead
+            )
             emitMessage(res.methodDescription)
         }
     }
 
-    // --- Groups Actions ---
+    // --- WhatsApp Tracking & Keywords ---
+    fun setWhatsAppTrackAll(enabled: Boolean) {
+        viewModelScope.launch {
+            container.appPreferences.setWhatsAppTrackAll(enabled, System.currentTimeMillis())
+            emitMessage(
+                if (enabled) "Tüm WhatsApp grup ve kişi mesajları takip ediliyor."
+                else "Yalnızca seçtiğin grup ve kişiler takip edilecek."
+            )
+        }
+    }
+
     fun toggleGroupTracking(group: TrackedGroupEntity, enabled: Boolean) {
         viewModelScope.launch {
             val enabledAt = if (enabled) System.currentTimeMillis() else 0L
-            container.database.trackedGroupDao().setTracking(group.groupKey, enabled, enabledAt)
+            container.trackedGroupDao.setTracking(group.groupKey, enabled, enabledAt)
             emitMessage(
-                if (enabled) "${group.displayName} takibe alındı (yalnızca bundan sonraki mesajlar)."
+                if (enabled) "${group.displayName} takibe alındı."
                 else "${group.displayName} takipten çıkarıldı."
             )
         }
     }
 
-    fun addGroupManually(displayName: String) {
+    fun toggleGroupMuted(group: TrackedGroupEntity, muted: Boolean) {
+        viewModelScope.launch {
+            container.trackedGroupDao.setMuted(group.groupKey, muted)
+            emitMessage(
+                if (muted) "${group.displayName} sessize alındı."
+                else "${group.displayName} tekrar takibe alındı."
+            )
+        }
+    }
+
+    fun addChatManually(displayName: String, isGroup: Boolean) {
         val cleaned = TurkishTextUtils.cleanGroupDisplayName(displayName)
         if (cleaned.isBlank()) return
         viewModelScope.launch {
@@ -252,22 +410,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 displayName = cleaned,
                 packageName = "com.whatsapp",
                 isTracked = true,
-                enabledAtMillis = now
+                enabledAtMillis = now,
+                isGroup = isGroup,
+                isMuted = false
             )
-            container.database.trackedGroupDao().upsert(entity)
-            emitMessage("$cleaned grubu eklendi ve takibe alındı.")
+            container.trackedGroupDao.upsert(entity)
+            val label = if (isGroup) "grubu" else "kişisi"
+            emitMessage("$cleaned $label eklendi ve takibe alındı.")
         }
     }
 
     fun deleteGroup(group: TrackedGroupEntity) {
         viewModelScope.launch {
-            container.database.trackedGroupDao().deleteByKey(group.groupKey)
-            container.database.chatMessageDao().deleteForGroup(group.groupKey)
+            container.trackedGroupDao.deleteByKey(group.groupKey)
+            container.chatMessageDao.deleteForGroup(group.groupKey)
             emitMessage("${group.displayName} silindi.")
         }
     }
 
-    // --- Settings Actions ---
+    fun addWhatsAppKeyword(keyword: String) {
+        val clean = TurkishTextUtils.lowercaseTr(keyword.trim())
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val updated = settings.value.whatsAppKeywords + clean
+            container.appPreferences.setWhatsAppKeywords(updated)
+            emitMessage("'$clean' anahtar kelimesi eklendi.")
+        }
+    }
+
+    fun removeWhatsAppKeyword(keyword: String) {
+        viewModelScope.launch {
+            val updated = settings.value.whatsAppKeywords - keyword
+            container.appPreferences.setWhatsAppKeywords(updated)
+        }
+    }
+
+    fun resetWhatsAppKeywords() {
+        viewModelScope.launch {
+            container.appPreferences.resetWhatsAppKeywordsToDefaults()
+            emitMessage("Varsayılan toplantı kelimeleri geri yüklendi.")
+        }
+    }
+
+    // --- Notion & System Settings ---
     fun saveNotionToken(token: String) {
         viewModelScope.launch {
             container.appPreferences.setNotionToken(token)
@@ -276,7 +461,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun testNotionAndFetchUsers(token: String) {
+    fun fetchNotionUsers(token: String) {
         val effectiveToken = token.trim().ifBlank { settings.value.notionToken }
         if (effectiveToken.isBlank()) {
             emitMessage("Önce Notion Integration Token gir.")
@@ -286,15 +471,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isSyncingNotion.value = true
             try {
                 container.appPreferences.setNotionToken(effectiveToken)
-                val users = container.notionApiClient.fetchUsers(effectiveToken)
-                _notionUsers.value = users
-                if (users.isEmpty()) {
-                    emitMessage("Bağlantı başarılı ama çalışma alanında kullanıcı bulunamadı.")
-                } else {
-                    emitMessage("Bağlantı başarılı! ${users.size} Notion kullanıcısı getirildi.")
+                val report = container.notionApiClient.testConnection(effectiveToken)
+                _notionConnectionReport.value = report
+                if (report.users.isNotEmpty()) {
+                    _notionUsers.value = report.users
+                } else if (report.success) {
+                    _notionUsers.value = emptyList()
                 }
+                emitMessage(report.message)
             } catch (e: Exception) {
-                emitMessage("Notion bağlantı hatası: ${e.message}")
+                val errMsg = "Notion bağlantı hatası: ${e.message ?: "Bilinmeyen hata"}"
+                _notionConnectionReport.value = NotionConnectionReport(
+                    success = false,
+                    databaseNames = emptyList(),
+                    pageCount = 0,
+                    users = emptyList(),
+                    message = errMsg
+                )
+                emitMessage(errMsg)
             } finally {
                 _isSyncingNotion.value = false
             }
@@ -330,6 +524,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setNotionDeadlineReminderMinutes(minutes: Int) {
+        viewModelScope.launch {
+            container.appPreferences.setNotionDeadlineReminderMinutes(minutes)
+        }
+    }
+
     fun setNotionSyncInterval(minutes: Int) {
         viewModelScope.launch {
             container.appPreferences.setNotionSyncIntervalMinutes(minutes)
@@ -341,27 +541,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun saveGeminiSettings(apiKey: String, model: String, enabled: Boolean) {
         viewModelScope.launch {
-            container.appPreferences.setGeminiApiKey(apiKey)
+            val trimmed = apiKey.trim()
+            val previousKey = settings.value.geminiApiKey
+            val shouldEnable = when {
+                trimmed.isEmpty() -> false
+                previousKey.isBlank() || trimmed != previousKey -> true
+                else -> enabled
+            }
+            container.appPreferences.setGeminiApiKey(trimmed)
             container.appPreferences.setGeminiModel(model)
-            container.appPreferences.setAiEnabled(enabled)
-            emitMessage("Hibrit analiz ayarları kaydedildi.")
+            container.appPreferences.setAiEnabled(shouldEnable)
+            emitMessage(
+                if (shouldEnable) "Gemini AI + Çevrimdışı Yedek aktif edildi."
+                else "Çevrimdışı anahtar kelime motoru aktif."
+            )
         }
     }
 
-    fun testGeminiConnection(apiKey: String, model: String) {
+    fun verifyGeminiConnection(apiKey: String, model: String) {
         val effectiveKey = apiKey.trim().ifBlank { settings.value.geminiApiKey }
         if (effectiveKey.isBlank()) {
-            emitMessage("Test için önce Gemini API anahtarı gir.")
+            emitMessage("Doğrulama için önce Gemini API anahtarı gir.")
             return
         }
         viewModelScope.launch {
-            _isTestingAi.value = true
+            _isCheckingAi.value = true
             try {
                 val res = container.geminiRestClient.testConnection(effectiveKey, model)
                 res.onSuccess { emitMessage(it) }
-                    .onFailure { emitMessage("Gemini testi başarısız: ${it.message}") }
+                    .onFailure { emitMessage("Bağlantı doğrulanamadı: ${it.message}") }
             } finally {
-                _isTestingAi.value = false
+                _isCheckingAi.value = false
             }
         }
     }
@@ -377,71 +587,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             container.appPreferences.setForegroundMonitoringEnabled(enabled)
             if (enabled) {
                 MonitoringForegroundService.start(app, settings.value.notionSyncIntervalMinutes)
-                emitMessage("Canlı arka plan takip servisi başlatıldı.")
+                emitMessage("Canlı takip servisi başlatıldı.")
             } else {
                 MonitoringForegroundService.stop(app)
-                emitMessage("Canlı takip servisi durduruldu (15 dk WorkManager devam eder).")
+                emitMessage("Canlı takip servisi durduruldu (15 dk arka plan kontrolü sürer).")
             }
         }
-    }
-
-    // --- Built-in Simulator / Live Test Lab ---
-    fun sendSimulatedMessage(groupName: String, sender: String, text: String) {
-        val cleanGroup = TurkishTextUtils.cleanGroupDisplayName(groupName).ifBlank { "Bilgisayarcılar Test" }
-        val cleanSender = sender.trim().ifBlank { "Ahmet" }
-        val cleanText = text.trim()
-        if (cleanText.isBlank()) return
-
-        viewModelScope.launch {
-            val now = System.currentTimeMillis()
-            val groupKey = TurkishTextUtils.normalizeGroupKey(cleanGroup)
-            val parsed = ParsedWhatsAppMessage(
-                groupKey = groupKey,
-                groupDisplayName = cleanGroup,
-                senderName = cleanSender,
-                messageText = cleanText,
-                timestampMillis = now,
-                dedupKey = WhatsAppNotificationParser.buildDedupKey(groupKey, cleanSender, cleanText, now) + "|sim$now",
-                packageName = "com.whatsapp"
-            )
-            val outcome = container.meetingIngestionCoordinator.ingestMessage(parsed, isSimulated = true, nowMillis = now)
-            val engineTag = outcome.engineUsed ?: "-"
-            val entry = "$cleanSender: \"$cleanText\" → ${outcome.status} [$engineTag]"
-            _simulatorLog.value = (listOf(entry) + _simulatorLog.value).take(12)
-            emitMessage(outcome.status)
-        }
-    }
-
-    fun runScenarioDiscussionThenConfirm() {
-        viewModelScope.launch {
-            val groupName = "Bilgisayarcılar Test"
-            val nowZdt = LocalDateTime.now(zoneId)
-            val futureLabel1 = nowZdt.plusHours(2).format(DateTimeFormatter.ofPattern("HH:00"))
-            val futureLabel2 = nowZdt.plusHours(3).format(DateTimeFormatter.ofPattern("HH:00"))
-            sendSimulatedMessage(groupName, "Kerem", "Yarınki proje toplantısı $futureLabel1 mı olsun $futureLabel2 mü?")
-            delay(1400)
-            sendSimulatedMessage(groupName, "Ayşe", "Bana $futureLabel2 daha uygun, $futureLabel1'da dersim var.")
-            delay(1400)
-            sendSimulatedMessage(groupName, "Mehmet", "Tamam anlaştık yarın $futureLabel2 olsun, herkes katılsın.")
-        }
-    }
-
-    fun runScenarioPastMeetingRejected() {
-        sendSimulatedMessage("Bilgisayarcılar Test", "Ali", "Dünkü toplantı çok güzel geçti, sunumu bitirdik.")
-    }
-
-    fun runScenarioReschedule() {
-        viewModelScope.launch {
-            val nextTime = LocalDateTime.now(zoneId).plusHours(4).format(DateTimeFormatter.ofPattern("HH:00"))
-            sendSimulatedMessage("Bilgisayarcılar Test", "Zeynep", "Pardon arkadaşlar toplantıyı yarın $nextTime'a aldık.")
-        }
-    }
-
-    fun runScenarioCancel() {
-        sendSimulatedMessage("Bilgisayarcılar Test", "Kerem", "Arkadaşlar toplantı iptal, bugün yapmıyoruz.")
-    }
-
-    fun clearSimulatorLog() {
-        _simulatorLog.value = emptyList()
     }
 }

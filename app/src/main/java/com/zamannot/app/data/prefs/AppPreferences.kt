@@ -22,24 +22,71 @@ data class AppSettings(
     val notionUserName: String = "",
     val notionUserEmail: String = "",
     val notionInterestKeywords: Set<String> = DEFAULT_INTEREST_KEYWORDS,
-    val notionNotifyAll: Boolean = false,
+    val notionNotifyAll: Boolean = true,
     val notionSyncIntervalMinutes: Int = 1,
     val notionBaselineInitialized: Boolean = false,
     val notionLastSyncMillis: Long = 0L,
     val notionLastSyncStatus: String = "",
+    val notionDeadlineReminderMinutes: Int = 120,
     val geminiApiKey: String = "",
     val geminiModel: String = DEFAULT_GEMINI_MODEL,
-    val aiEnabled: Boolean = true,
+    val aiEnabled: Boolean = false,
     val defaultAlarmLeadMinutes: Int = 15,
-    val foregroundMonitoringEnabled: Boolean = false
+    val foregroundMonitoringEnabled: Boolean = false,
+    val whatsAppTrackAll: Boolean = true,
+    val whatsAppKeywords: Set<String> = DEFAULT_WHATSAPP_KEYWORDS,
+    val whatsAppGlobalEnabledAtMillis: Long = 0L
 ) {
     val hasNotionToken: Boolean get() = notionToken.isNotBlank()
     val hasGeminiKey: Boolean get() = geminiApiKey.isNotBlank()
+    val isAiActive: Boolean get() = aiEnabled && hasGeminiKey
 
     companion object {
         const val DEFAULT_GEMINI_MODEL = "gemini-helium"
         val SUPPORTED_GEMINI_MODELS = listOf("gemini-helium", "gemini-3.5-flash-lite")
         val DEFAULT_INTEREST_KEYWORDS = setOf("bilgisayarcılar", "bilgisayar", "yazılım")
+        val DEFAULT_WHATSAPP_KEYWORDS = setOf(
+            "toplantı",
+            "meeting",
+            "buluşma",
+            "görüşme",
+            "sunum",
+            "etkinlik",
+            "ders",
+            "etüt",
+            "zoom",
+            "meet",
+            "discord",
+            "teams",
+            "toplanalım",
+            "toplanıyoruz",
+            "yayın",
+            "seminer",
+            "webinar",
+            "proje",
+            "sprint",
+            "daily",
+            "standup",
+            "call",
+            "çağrı",
+            "sınav",
+            "vize",
+            "final",
+            "quiz",
+            "ödev",
+            "teslim",
+            "deadline",
+            "mülakat",
+            "staj",
+            "workshop",
+            "atölye",
+            "çalışma",
+            "prova",
+            "randevu",
+            "halı saha",
+            "konferans",
+            "hackathon"
+        )
     }
 }
 
@@ -56,30 +103,39 @@ class AppPreferences(private val context: Context) {
         val NOTION_BASELINE_INIT = booleanPreferencesKey("notion_baseline_init")
         val NOTION_LAST_SYNC = longPreferencesKey("notion_last_sync_ms")
         val NOTION_LAST_SYNC_STATUS = stringPreferencesKey("notion_last_sync_status")
+        val NOTION_DEADLINE_REMINDER_MIN = intPreferencesKey("notion_deadline_reminder_min")
         val GEMINI_API_KEY = stringPreferencesKey("gemini_api_key_enc")
         val GEMINI_MODEL = stringPreferencesKey("gemini_model")
         val AI_ENABLED = booleanPreferencesKey("ai_enabled")
         val DEFAULT_ALARM_LEAD = intPreferencesKey("default_alarm_lead_min")
         val FOREGROUND_MONITORING = booleanPreferencesKey("foreground_monitoring_enabled")
+        val WHATSAPP_TRACK_ALL = booleanPreferencesKey("whatsapp_track_all")
+        val WHATSAPP_KEYWORDS = stringSetPreferencesKey("whatsapp_keywords")
+        val WHATSAPP_GLOBAL_ENABLED_AT = longPreferencesKey("whatsapp_global_enabled_at_ms")
     }
 
     val settingsFlow: Flow<AppSettings> = context.dataStore.data.map { prefs ->
+        val decryptedGeminiKey = SecretCipher.decrypt(prefs[Keys.GEMINI_API_KEY].orEmpty())
         AppSettings(
             notionToken = SecretCipher.decrypt(prefs[Keys.NOTION_TOKEN].orEmpty()),
             notionUserId = prefs[Keys.NOTION_USER_ID].orEmpty(),
             notionUserName = prefs[Keys.NOTION_USER_NAME].orEmpty(),
             notionUserEmail = prefs[Keys.NOTION_USER_EMAIL].orEmpty(),
             notionInterestKeywords = prefs[Keys.NOTION_KEYWORDS] ?: AppSettings.DEFAULT_INTEREST_KEYWORDS,
-            notionNotifyAll = prefs[Keys.NOTION_NOTIFY_ALL] ?: false,
+            notionNotifyAll = prefs[Keys.NOTION_NOTIFY_ALL] ?: true,
             notionSyncIntervalMinutes = prefs[Keys.NOTION_SYNC_INTERVAL] ?: 1,
             notionBaselineInitialized = prefs[Keys.NOTION_BASELINE_INIT] ?: false,
             notionLastSyncMillis = prefs[Keys.NOTION_LAST_SYNC] ?: 0L,
             notionLastSyncStatus = prefs[Keys.NOTION_LAST_SYNC_STATUS].orEmpty(),
-            geminiApiKey = SecretCipher.decrypt(prefs[Keys.GEMINI_API_KEY].orEmpty()),
+            notionDeadlineReminderMinutes = prefs[Keys.NOTION_DEADLINE_REMINDER_MIN] ?: 120,
+            geminiApiKey = decryptedGeminiKey,
             geminiModel = prefs[Keys.GEMINI_MODEL] ?: AppSettings.DEFAULT_GEMINI_MODEL,
-            aiEnabled = prefs[Keys.AI_ENABLED] ?: true,
+            aiEnabled = prefs[Keys.AI_ENABLED] ?: decryptedGeminiKey.isNotBlank(),
             defaultAlarmLeadMinutes = prefs[Keys.DEFAULT_ALARM_LEAD] ?: 15,
-            foregroundMonitoringEnabled = prefs[Keys.FOREGROUND_MONITORING] ?: false
+            foregroundMonitoringEnabled = prefs[Keys.FOREGROUND_MONITORING] ?: false,
+            whatsAppTrackAll = prefs[Keys.WHATSAPP_TRACK_ALL] ?: true,
+            whatsAppKeywords = prefs[Keys.WHATSAPP_KEYWORDS] ?: AppSettings.DEFAULT_WHATSAPP_KEYWORDS,
+            whatsAppGlobalEnabledAtMillis = prefs[Keys.WHATSAPP_GLOBAL_ENABLED_AT] ?: 0L
         )
     }
 
@@ -119,6 +175,12 @@ class AppPreferences(private val context: Context) {
         }
     }
 
+    suspend fun setNotionDeadlineReminderMinutes(minutes: Int) {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.NOTION_DEADLINE_REMINDER_MIN] = minutes.coerceIn(0, 10080)
+        }
+    }
+
     suspend fun markNotionSyncResult(
         baselineInitialized: Boolean,
         timestampMillis: Long,
@@ -141,6 +203,7 @@ class AppPreferences(private val context: Context) {
         val trimmed = apiKey.trim()
         context.dataStore.edit { prefs ->
             prefs[Keys.GEMINI_API_KEY] = SecretCipher.encrypt(trimmed)
+            prefs[Keys.AI_ENABLED] = trimmed.isNotEmpty()
         }
     }
 
@@ -171,5 +234,42 @@ class AppPreferences(private val context: Context) {
         context.dataStore.edit { prefs ->
             prefs[Keys.FOREGROUND_MONITORING] = enabled
         }
+    }
+
+    suspend fun setWhatsAppTrackAll(enabled: Boolean, nowMillis: Long = System.currentTimeMillis()) {
+        context.dataStore.edit { prefs ->
+            val wasEnabled = prefs[Keys.WHATSAPP_TRACK_ALL] ?: true
+            prefs[Keys.WHATSAPP_TRACK_ALL] = enabled
+            if (enabled && (!wasEnabled || (prefs[Keys.WHATSAPP_GLOBAL_ENABLED_AT] ?: 0L) <= 0L)) {
+                prefs[Keys.WHATSAPP_GLOBAL_ENABLED_AT] = nowMillis
+            }
+        }
+    }
+
+    suspend fun setWhatsAppKeywords(keywords: Set<String>) {
+        val cleaned = keywords.map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+        context.dataStore.edit { prefs ->
+            prefs[Keys.WHATSAPP_KEYWORDS] = cleaned
+        }
+    }
+
+    suspend fun resetWhatsAppKeywordsToDefaults() {
+        context.dataStore.edit { prefs ->
+            prefs[Keys.WHATSAPP_KEYWORDS] = AppSettings.DEFAULT_WHATSAPP_KEYWORDS
+        }
+    }
+
+    suspend fun ensureGlobalEnabledTimestamp(nowMillis: Long = System.currentTimeMillis()): Long {
+        var resolved = nowMillis
+        context.dataStore.edit { prefs ->
+            val existing = prefs[Keys.WHATSAPP_GLOBAL_ENABLED_AT] ?: 0L
+            if (existing > 0L) {
+                resolved = existing
+            } else {
+                prefs[Keys.WHATSAPP_GLOBAL_ENABLED_AT] = nowMillis
+                resolved = nowMillis
+            }
+        }
+        return resolved
     }
 }

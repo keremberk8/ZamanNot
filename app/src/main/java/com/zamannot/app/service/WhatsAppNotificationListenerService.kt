@@ -31,7 +31,18 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
         val app = applicationContext as? ZamanNotApplication ?: return
         serviceScope.launch {
             for (msg in messages) {
-                app.container.meetingIngestionCoordinator.ingestMessage(msg, isSimulated = false)
+                app.container.meetingIngestionCoordinator.ingestMessage(msg)
+            }
+        }
+    }
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        val app = applicationContext as? ZamanNotApplication ?: return
+        serviceScope.launch {
+            val settings = app.container.appPreferences.getSettings()
+            if (settings.whatsAppTrackAll && settings.whatsAppGlobalEnabledAtMillis <= 0L) {
+                app.container.appPreferences.ensureGlobalEnabledTimestamp()
             }
         }
     }
@@ -46,6 +57,17 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
             val cn = ComponentName(context, WhatsAppNotificationListenerService::class.java)
             val flat = Settings.Secure.getString(context.contentResolver, "enabled_notification_listeners")
             return !flat.isNullOrBlank() && flat.contains(cn.flattenToString())
+        }
+
+        fun requestRebindSafe(context: Context) {
+            try {
+                if (isNotificationAccessEnabled(context)) {
+                    val cn = ComponentName(context, WhatsAppNotificationListenerService::class.java)
+                    requestRebind(cn)
+                }
+            } catch (_: Exception) {
+                // Ignore if OS restricts rebind before listener binding completes
+            }
         }
     }
 }

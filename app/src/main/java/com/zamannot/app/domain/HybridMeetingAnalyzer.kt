@@ -12,8 +12,10 @@ class HybridMeetingAnalyzer(
         groupDisplayName: String,
         messages: List<AnalyzerMessage>,
         activeMeeting: ActiveMeetingContext?,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        customKeywords: Set<String> = emptySet()
     ): MeetingAnalysisResult? {
+        // Offline-first: skip network checks and AI calls entirely when AI is disabled or key is blank
         val canUseAi = aiEnabled && geminiApiKey.isNotBlank() && isNetworkAvailable()
         if (canUseAi) {
             try {
@@ -23,7 +25,8 @@ class HybridMeetingAnalyzer(
                     groupDisplayName = groupDisplayName,
                     messages = messages,
                     activeMeeting = activeMeeting,
-                    nowMillis = nowMillis
+                    nowMillis = nowMillis,
+                    customKeywords = customKeywords
                 )
             } catch (_: Exception) {
                 // Seamless fallback to offline Turkish NLP engine
@@ -33,7 +36,8 @@ class HybridMeetingAnalyzer(
             groupDisplayName = groupDisplayName,
             messages = messages,
             activeMeeting = activeMeeting,
-            nowMillis = nowMillis
+            nowMillis = nowMillis,
+            customKeywords = customKeywords
         )
     }
 }

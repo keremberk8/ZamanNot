@@ -3,6 +3,12 @@ package com.zamannot.app
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import com.zamannot.app.data.db.AlarmDao
+import com.zamannot.app.data.db.CalendarEventDao
+import com.zamannot.app.data.db.ChatMessageDao
+import com.zamannot.app.data.db.MeetingNoteDao
+import com.zamannot.app.data.db.NotionTaskDao
+import com.zamannot.app.data.db.TrackedGroupDao
 import com.zamannot.app.data.db.ZamanNotDatabase
 import com.zamannot.app.data.notion.NotionApiClient
 import com.zamannot.app.data.notion.NotionSyncRepository
@@ -11,11 +17,25 @@ import com.zamannot.app.domain.GeminiMeetingAnalyzer
 import com.zamannot.app.domain.GeminiRestClient
 import com.zamannot.app.domain.HybridMeetingAnalyzer
 import com.zamannot.app.domain.OfflineTurkishMeetingAnalyzer
+import com.zamannot.app.service.AlarmScheduler
 import com.zamannot.app.service.MeetingIngestionCoordinator
 import com.zamannot.app.service.NotificationHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class AppContainer(private val context: Context) {
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     val database: ZamanNotDatabase = ZamanNotDatabase.getInstance(context)
+    val trackedGroupDao: TrackedGroupDao = database.trackedGroupDao()
+    val chatMessageDao: ChatMessageDao = database.chatMessageDao()
+    val meetingNoteDao: MeetingNoteDao = database.meetingNoteDao()
+    val notionTaskDao: NotionTaskDao = database.notionTaskDao()
+    val alarmDao: AlarmDao = database.alarmDao()
+    val calendarEventDao: CalendarEventDao = database.calendarEventDao()
+
     val appPreferences: AppPreferences = AppPreferences(context)
     val notificationHelper: NotificationHelper = NotificationHelper(context)
     val geminiRestClient: GeminiRestClient = GeminiRestClient()
@@ -40,20 +60,36 @@ class AppContainer(private val context: Context) {
     )
 
     val meetingIngestionCoordinator = MeetingIngestionCoordinator(
-        trackedGroupDao = database.trackedGroupDao(),
-        chatMessageDao = database.chatMessageDao(),
-        meetingNoteDao = database.meetingNoteDao(),
+        trackedGroupDao = trackedGroupDao,
+        chatMessageDao = chatMessageDao,
+        meetingNoteDao = meetingNoteDao,
         appPreferences = appPreferences,
         hybridAnalyzer = hybridMeetingAnalyzer,
-        notificationHelper = notificationHelper
+        notificationHelper = notificationHelper,
+        onCancelMeetingAlarm = { meetingId ->
+            val existingAlarm = alarmDao.getBySource(AlarmScheduler.SOURCE_MEETING, meetingId.toString())
+            if (existingAlarm != null) {
+                AlarmScheduler.cancelAlarm(context, existingAlarm.id)
+                alarmDao.deleteById(existingAlarm.id)
+            }
+        }
     )
 
     val notionSyncRepository = NotionSyncRepository(
         notionApiClient = notionApiClient,
-        notionTaskDao = database.notionTaskDao(),
+        notionTaskDao = notionTaskDao,
         appPreferences = appPreferences,
         geminiRestClient = geminiRestClient,
         notificationHelper = notificationHelper,
         isNetworkAvailable = isNetworkAvailable
     )
+
+    init {
+        appScope.launch {
+            val settings = appPreferences.getSettings()
+            if (settings.whatsAppTrackAll && settings.whatsAppGlobalEnabledAtMillis <= 0L) {
+                appPreferences.ensureGlobalEnabledTimestamp()
+            }
+        }
+    }
 }

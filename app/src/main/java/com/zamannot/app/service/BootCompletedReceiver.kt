@@ -21,15 +21,16 @@ class BootCompletedReceiver : BroadcastReceiver() {
                 if (settings.foregroundMonitoringEnabled) {
                     MonitoringForegroundService.start(context, settings.notionSyncIntervalMinutes)
                 }
-                // Re-schedule future exact alarms that were persisted in Room
+
+                // Re-schedule all enabled future standalone alarms persisted in Room
                 val now = System.currentTimeMillis()
-                val alarmed = app.container.database.meetingNoteDao().getUpcomingAlarmedMeetings(now)
-                for (meeting in alarmed) {
-                    val trigger = meeting.alarmTimeMillis ?: continue
-                    if (trigger - now > 24 * 3600_000L) {
-                        AlarmScheduler.scheduleOneTapMeetingAlarm(context, meeting, meeting.alarmLeadMinutes)
-                    }
+                val futureAlarms = app.container.database.alarmDao().getEnabledFuture(now)
+                for (alarm in futureAlarms) {
+                    AlarmScheduler.scheduleAlarm(context, alarm)
                 }
+
+                // Also evaluate any already-synced Notion deadlines that entered the reminder window
+                app.container.notionSyncRepository.checkDeadlineReminders(now)
             } finally {
                 pending.finish()
             }

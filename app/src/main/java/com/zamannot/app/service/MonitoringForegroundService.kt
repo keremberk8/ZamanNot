@@ -66,6 +66,7 @@ class MonitoringForegroundService : Service() {
                 if (settings.hasNotionToken) {
                     app.container.notionSyncRepository.syncNow()
                 }
+                app.container.notionSyncRepository.checkDeadlineReminders(now)
                 delay(intervalMinutes * 60_000L)
             }
         }

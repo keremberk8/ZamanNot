@@ -3,11 +3,15 @@
     <string name="app_name">ZamanNot</string>
     <string name="notification_listener_label">ZamanNot WhatsApp Takip</string>
     <string name="channel_meeting_confirmed_name">Kesinleşen Toplantılar</string>
-    <string name="channel_meeting_confirmed_desc">Seçili WhatsApp gruplarında saati kesinleşen toplantılar için alarm önerisi bildirimleri</string>
+    <string name="channel_meeting_confirmed_desc">Takip edilen WhatsApp grup ve kişilerinde saati kesinleşen toplantılar için alarm önerisi bildirimleri</string>
     <string name="channel_notion_tasks_name">Notion Görevleri</string>
-    <string name="channel_notion_tasks_desc">Sana atanan veya ilgi alanınla eşleşen yeni Notion görevleri</string>
+    <string name="channel_notion_tasks_desc">Notion çalışma alanındaki yeni görevler ve sana atanan veya ilgi alanınla eşleşen öncelikli görevler</string>
+    <string name="channel_notion_deadline_name">Notion Bitiş Hatırlatıcıları</string>
+    <string name="channel_notion_deadline_desc">Son teslim tarihi yaklaşan Notion görevleri için bitiş hatırlatma bildirimleri</string>
     <string name="channel_exact_alarm_name">ZamanNot Alarmları</string>
-    <string name="channel_exact_alarm_desc">İleri tarihli toplantılar için kurulan zamanlanmış alarmlar</string>
+    <string name="channel_exact_alarm_desc">Toplantı, görev ve kişisel etkinlikler için kurulan dahili alarmlar</string>
+    <string name="channel_alarm_ringing_name">ZamanNot Çalan Alarm</string>
+    <string name="channel_alarm_ringing_desc">ZamanNot dahili alarmı çalarken gösterilen tam ekran bildirim</string>
     <string name="channel_monitoring_name">Canlı Takip Servisi</string>
     <string name="channel_monitoring_desc">Notion görevlerini düzenli aralıklarla arka planda kontrol eder</string>
 </resources>

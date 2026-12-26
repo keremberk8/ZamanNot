@@ -7,7 +7,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
@@ -25,17 +24,129 @@ import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 
+data class NotionConnectionReport(
+    val success: Boolean,
+    val databaseNames: List<String>,
+    val pageCount: Int,
+    val users: List<NotionUserInfo>,
+    val message: String
+)
+
 class NotionApiClient(
     private val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(15, TimeUnit.SECONDS)
         .build(),
     private val json: Json = Json { ignoreUnknownKeys = true; isLenient = true },
-    private val zoneId: ZoneId = ZoneId.of("Europe/Istanbul")
+    private val zoneId: ZoneId = ZoneId.systemDefault()
 ) {
     private val baseUrl = "https://api.notion.com/v1"
     private val notionVersion = "2022-06-28"
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    suspend fun testConnection(token: String): NotionConnectionReport = withContext(Dispatchers.IO) {
+        val cleanToken = token.trim()
+        if (cleanToken.isBlank()) {
+            return@withContext NotionConnectionReport(
+                success = false,
+                databaseNames = emptyList(),
+                pageCount = 0,
+                users = emptyList(),
+                message = "Notion entegrasyon anahtarı (token) boş."
+            )
+        }
+
+        try {
+            val payload = buildJsonObject {
+                put("page_size", 25)
+                put(
+                    "sort",
+                    buildJsonObject {
+                        put("direction", "descending")
+                        put("timestamp", "last_edited_time")
+                    }
+                )
+            }
+            val searchRoot = postSearch(cleanToken, payload)
+            val results = searchRoot["results"]?.jsonArray ?: JsonArray(emptyList())
+            val databaseNames = mutableListOf<String>()
+            var pageCount = 0
+
+            for (el in results) {
+                val obj = el as? JsonObject ?: continue
+                when (obj["object"]?.jsonPrimitive?.contentOrNull) {
+                    "database" -> {
+                        val archived = obj["archived"]?.jsonPrimitive?.contentOrNull == "true"
+                        if (!archived) {
+                            val title = readRichTextArray(obj["title"]?.jsonArray)
+                            if (title.isNotBlank()) databaseNames.add(title)
+                        }
+                    }
+                    "page" -> {
+                        val archived = obj["archived"]?.jsonPrimitive?.contentOrNull == "true"
+                        if (!archived) pageCount++
+                    }
+                }
+            }
+
+            // If no database appeared in the latest 25 mixed items, check databases explicitly once
+            if (databaseNames.isEmpty()) {
+                val dbOnlyPayload = buildJsonObject {
+                    put("filter", buildJsonObject { put("property", "object"); put("value", "database") })
+                    put("page_size", 25)
+                }
+                val dbRoot = runCatching { postSearch(cleanToken, dbOnlyPayload) }.getOrNull()
+                val dbResults = dbRoot?.get("results")?.jsonArray ?: JsonArray(emptyList())
+                for (el in dbResults) {
+                    val obj = el as? JsonObject ?: continue
+                    val archived = obj["archived"]?.jsonPrimitive?.contentOrNull == "true"
+                    if (!archived) {
+                        val title = readRichTextArray(obj["title"]?.jsonArray)
+                        if (title.isNotBlank()) databaseNames.add(title)
+                    }
+                }
+            }
+
+            val distinctDbNames = databaseNames.distinct()
+
+            // Optional user list call: integrations without "Read user information" return 403
+            val usersResult = runCatching { fetchUsers(cleanToken) }
+            val users = usersResult.getOrDefault(emptyList())
+            val usersNote = if (usersResult.isFailure) {
+                " Kullanıcı listesi izni kapalı (isteğe bağlı)."
+            } else {
+                ""
+            }
+
+            val message = when {
+                distinctDbNames.isEmpty() && pageCount == 0 ->
+                    "Bağlantı başarılı ancak henüz paylaşılan veritabanı/sayfa yok. Notion'da ilgili veritabanında (⋯) → Connections menüsünden bu entegrasyonu ekleyin.$usersNote"
+                distinctDbNames.isEmpty() ->
+                    "Bağlantı başarılı ($pageCount sayfa görüldü), ancak henüz bağlı bir veritabanı yok. Notion'da veritabanını (⋯) → Connections menüsünden paylaşın.$usersNote"
+                else -> {
+                    val preview = distinctDbNames.take(4).joinToString(", ")
+                    val suffix = if (distinctDbNames.size > 4) " (+${distinctDbNames.size - 4})" else ""
+                    "Bağlantı başarılı! ${distinctDbNames.size} veritabanı bağlı: $preview$suffix · $pageCount sayfa.$usersNote"
+                }
+            }
+
+            NotionConnectionReport(
+                success = true,
+                databaseNames = distinctDbNames,
+                pageCount = pageCount,
+                users = users,
+                message = message
+            )
+        } catch (e: Exception) {
+            NotionConnectionReport(
+                success = false,
+                databaseNames = emptyList(),
+                pageCount = 0,
+                users = emptyList(),
+                message = "Notion bağlantısı başarısız: ${e.message ?: "Bilinmeyen hata"}"
+            )
+        }
+    }
 
     suspend fun fetchUsers(token: String): List<NotionUserInfo> = withContext(Dispatchers.IO) {
         val request = Request.Builder()
@@ -190,7 +301,9 @@ class NotionApiClient(
                 "select" -> {
                     val name = propObj["select"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull.orEmpty()
                     if (name.isNotBlank()) {
-                        if (statusText.isBlank() && propName.contains("durum", ignoreCase = true) || propName.contains("status", ignoreCase = true)) {
+                        if (statusText.isBlank() &&
+                            (propName.contains("durum", ignoreCase = true) || propName.contains("status", ignoreCase = true))
+                        ) {
                             statusText = name
                         }
                         tags.add(name)
@@ -204,9 +317,12 @@ class NotionApiClient(
                     }
                 }
                 "date" -> {
-                    val start = propObj["date"]?.jsonObject?.get("start")?.jsonPrimitive?.contentOrNull
-                    if (!start.isNullOrBlank() && dueDateIso == null) {
-                        dueDateIso = start
+                    val dateObj = propObj["date"]?.jsonObject
+                    val end = dateObj?.get("end")?.jsonPrimitive?.contentOrNull
+                    val start = dateObj?.get("start")?.jsonPrimitive?.contentOrNull
+                    val effectiveDate = if (!end.isNullOrBlank()) end else start
+                    if (!effectiveDate.isNullOrBlank() && dueDateIso == null) {
+                        dueDateIso = effectiveDate
                     }
                 }
             }
@@ -270,14 +386,14 @@ class NotionApiClient(
         }
     }
 
-    private fun parseDueDate(iso: String?): Long? {
+    internal fun parseDueDate(iso: String?): Long? {
         if (iso.isNullOrBlank()) return null
         return try {
             if (iso.contains("T")) {
                 OffsetDateTime.parse(iso).toInstant().toEpochMilli()
             } else {
-                // Date-only Notion property -> default reminder time 09:00 local time
-                LocalDate.parse(iso).atTime(9, 0).atZone(zoneId).toInstant().toEpochMilli()
+                // Date-only Notion property -> end of day (23:59) local time so tasks due today aren't overdue at 10:00 AM
+                LocalDate.parse(iso).atTime(23, 59).atZone(zoneId).toInstant().toEpochMilli()
             }
         } catch (_: Exception) {
             try {

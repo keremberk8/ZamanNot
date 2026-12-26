@@ -5,6 +5,8 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -25,21 +27,31 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Group
 import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.InputChip
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,319 +65,742 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.zamannot.app.data.db.TrackedGroupEntity
+import com.zamannot.app.data.notion.NotionConnectionReport
 import com.zamannot.app.data.prefs.AppSettings
 import com.zamannot.app.domain.NotionUserInfo
+import com.zamannot.app.ui.theme.ZamanNotThemeTokens
+import com.zamannot.app.ui.theme.tabular
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: AppSettings,
     permissions: PermissionSnapshot,
+    groups: List<TrackedGroupEntity>,
     notionUsers: List<NotionUserInfo>,
+    notionConnectionReport: NotionConnectionReport?,
     isSyncingNotion: Boolean,
-    isTestingAi: Boolean,
+    isCheckingAi: Boolean,
     onRequestPostNotificationPermission: () -> Unit,
+    onSetWhatsAppTrackAll: (Boolean) -> Unit,
+    onToggleGroupTracking: (TrackedGroupEntity, Boolean) -> Unit,
+    onToggleGroupMuted: (TrackedGroupEntity, Boolean) -> Unit,
+    onAddChatManually: (displayName: String, isGroup: Boolean) -> Unit,
+    onDeleteGroup: (TrackedGroupEntity) -> Unit,
+    onAddWhatsAppKeyword: (String) -> Unit,
+    onRemoveWhatsAppKeyword: (String) -> Unit,
+    onResetWhatsAppKeywords: () -> Unit,
     onSaveNotionToken: (String) -> Unit,
-    onTestNotionAndFetchUsers: (String) -> Unit,
+    onFetchNotionUsers: (String) -> Unit,
     onSelectNotionUser: (String, String, String) -> Unit,
-    onAddKeyword: (String) -> Unit,
-    onRemoveKeyword: (String) -> Unit,
+    onAddNotionKeyword: (String) -> Unit,
+    onRemoveNotionKeyword: (String) -> Unit,
     onSetNotionNotifyAll: (Boolean) -> Unit,
+    onSetNotionDeadlineReminderMinutes: (Int) -> Unit,
     onSetNotionInterval: (Int) -> Unit,
     onSaveGemini: (String, String, Boolean) -> Unit,
-    onTestGemini: (String, String) -> Unit,
+    onVerifyGeminiConnection: (String, String) -> Unit,
     onSetDefaultLeadMinutes: (Int) -> Unit,
     onToggleForegroundMonitoring: (Boolean) -> Unit
 ) {
     val context = LocalContext.current
+    val extended = ZamanNotThemeTokens.colors
+
+    var waKeywordInput by remember { mutableStateOf("") }
+    var showAddChatDialog by remember { mutableStateOf(false) }
 
     var notionTokenInput by remember(settings.notionToken) { mutableStateOf(settings.notionToken) }
     var manualUserName by remember(settings.notionUserName) { mutableStateOf(settings.notionUserName) }
     var manualUserEmail by remember(settings.notionUserEmail) { mutableStateOf(settings.notionUserEmail) }
-    var keywordInput by remember { mutableStateOf("") }
+    var notionKeywordInput by remember { mutableStateOf("") }
     var showNotionGuide by remember { mutableStateOf(false) }
 
+    var showAdvancedAi by remember { mutableStateOf(false) }
     var geminiKeyInput by remember(settings.geminiApiKey) { mutableStateOf(settings.geminiApiKey) }
     var selectedGeminiModel by remember(settings.geminiModel) { mutableStateOf(settings.geminiModel) }
     var aiEnabled by remember(settings.aiEnabled) { mutableStateOf(settings.aiEnabled) }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(16.dp),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Permissions Checklist
-        item {
-            Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(8.dp))
-                        Text("İzinler ve Arka Plan Çalışması", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+        // ============================================================
+        // 1. WHATSAPP TAKİBİ (Offline-first, Groups + Contacts + Keywords)
+        // ============================================================
+        item(key = "section-whatsapp") {
+            SettingsCardShell {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.Forum, contentDescription = null, tint = extended.meetingAccent)
+                    Column {
+                        Text(
+                            text = "WhatsApp Takibi",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "API anahtarı gerekmeden tamamen çevrimdışı çalışır.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
+                }
 
-                    PermissionRow(
-                        label = "WhatsApp Bildirim Erişimi",
-                        granted = permissions.notificationAccessGranted,
-                        onFix = { context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+                // Master Mode Selector
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TrackingModeOption(
+                        title = "Tüm WhatsApp'ı Takip Et (Grup + Kişi)",
+                        subtitle = "Gelen tüm grup ve kişi mesajları izlenir; istemediklerini sessize alabilirsin.",
+                        selected = settings.whatsAppTrackAll,
+                        onClick = { onSetWhatsAppTrackAll(true) }
                     )
-                    PermissionRow(
-                        label = "Bildirim Gönderme İzni",
-                        granted = permissions.postNotificationsGranted,
-                        onFix = onRequestPostNotificationPermission
+                    TrackingModeOption(
+                        title = "Sadece Seçtiğim Grup/Kişiler",
+                        subtitle = "Yalnızca aşağıda takibe aldığın grup ve kişiler izlenir.",
+                        selected = !settings.whatsAppTrackAll,
+                        onClick = { onSetWhatsAppTrackAll(false) }
                     )
-                    PermissionRow(
-                        label = "Tam Zamanlı Alarm İzni",
-                        granted = permissions.exactAlarmGranted,
-                        onFix = {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                runCatching {
-                                    context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM))
-                                }
+                }
+
+                HorizontalDivider(color = extended.subtleBorder)
+
+                // Discovered & Added Groups / Contacts
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Gruplar ve Kişiler (${groups.size})",
+                        style = MaterialTheme.typography.titleSmall.tabular(),
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FilledTonalButton(
+                        onClick = { showAddChatDialog = true },
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Grup / Kişi Ekle", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+
+                if (groups.isEmpty()) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = extended.surfaceInset,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "WhatsApp'tan yeni bildirim geldikçe grup ve kişiler burada otomatik listelenir. İstersen yukarıdan hemen elle ekleyebilirsin.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                } else {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        groups.forEach { chat ->
+                            WhatsAppChatRow(
+                                chat = chat,
+                                trackAllMode = settings.whatsAppTrackAll,
+                                onToggleTracked = { enabled -> onToggleGroupTracking(chat, enabled) },
+                                onToggleMuted = { muted -> onToggleGroupMuted(chat, muted) },
+                                onDelete = { onDeleteGroup(chat) }
+                            )
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = extended.subtleBorder)
+
+                // Offline Meeting Keywords Editor
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Toplantı Anahtar Kelimeleri",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Bu kelimeler geçen mesajlarda saat otomatik yakalanır.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(
+                        onClick = onResetWhatsAppKeywords,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Icon(Icons.Filled.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(4.dp))
+                        Text("Sıfırla", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    settings.whatsAppKeywords.sorted().forEach { kw ->
+                        InputChip(
+                            selected = true,
+                            onClick = { onRemoveWhatsAppKeyword(kw) },
+                            label = { Text(kw) },
+                            trailingIcon = {
+                                Icon(Icons.Filled.Close, contentDescription = "Kelimeyi kaldır", modifier = Modifier.size(15.dp))
+                            }
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedTextField(
+                        value = waKeywordInput,
+                        onValueChange = { waKeywordInput = it },
+                        label = { Text("Örn: halı saha, staj, ödev") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            if (waKeywordInput.isNotBlank()) {
+                                onAddWhatsAppKeyword(waKeywordInput)
+                                waKeywordInput = ""
                             }
                         }
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = "Anahtar kelime ekle")
+                    }
+                }
+            }
+        }
+
+        // ============================================================
+        // 2. NOTION BAĞLANTISI
+        // ============================================================
+        item(key = "section-notion") {
+            SettingsCardShell {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.Notifications, contentDescription = null, tint = extended.notionAccent)
+                    Column {
+                        Text(
+                            text = "Notion Bağlantısı",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "Görev takibi, genel çalışma alanı bildirimleri ve bitiş hatırlatıcıları.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                TextButton(
+                    onClick = { showNotionGuide = !showNotionGuide },
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Icon(
+                        if (showNotionGuide) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = null
                     )
+                    Spacer(Modifier.width(4.dp))
+                    Text("Notion Token nasıl alınır? (4 adım)")
+                }
+
+                AnimatedVisibility(visible = showNotionGuide) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = extended.surfaceInset,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "1. notion.so/my-integrations adresinde 'New integration' oluştur.\n" +
+                                "2. 'Internal Integration Secret' anahtarını kopyalayıp aşağıya yapıştır.\n" +
+                                "3. Bildirim almak istediğin Notion sayfalarında sağ üst (⋯) → Connections → entegrasyonunu ekle.\n" +
+                                "4. 'Bağlantıyı Test Et & Kullanıcıları Getir'e dokunup bağlı veritabanlarını gör ve kendi hesabını seç.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = notionTokenInput,
+                    onValueChange = { notionTokenInput = it },
+                    label = { Text("Notion Integration Token (ntn_... / secret_...)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = { onSaveNotionToken(notionTokenInput) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Token Kaydet") }
+                    OutlinedButton(
+                        onClick = { onFetchNotionUsers(notionTokenInput) },
+                        enabled = !isSyncingNotion,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        if (isSyncingNotion) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Text("Bağlantıyı Test Et & Kullanıcıları Getir")
+                        }
+                    }
+                }
+
+                if (notionConnectionReport != null) {
+                    val hasDatabases = notionConnectionReport.databaseNames.isNotEmpty()
+                    val reportBg = when {
+                        !notionConnectionReport.success -> extended.urgentContainer.copy(alpha = 0.7f)
+                        !hasDatabases -> extended.personalContainer.copy(alpha = 0.7f)
+                        else -> extended.meetingContainer.copy(alpha = 0.65f)
+                    }
+                    val reportFg = when {
+                        !notionConnectionReport.success -> extended.onUrgentContainer
+                        !hasDatabases -> extended.onPersonalContainer
+                        else -> extended.onMeetingContainer
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = reportBg,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = notionConnectionReport.message,
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = reportFg
+                            )
+                            if (hasDatabases) {
+                                Text(
+                                    text = "Bağlı veritabanları: ${notionConnectionReport.databaseNames.joinToString(", ")}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = reportFg
+                                )
+                            } else if (notionConnectionReport.success) {
+                                Text(
+                                    text = "Notion'da her veritabanının sağ üst (⋯) → Connections menüsünden entegrasyonunu ekle.",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = reportFg
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (notionUsers.isNotEmpty()) {
+                    Text(
+                        text = "Kendini seç (Sana atanan görevler öncelikli işaretlenir):",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        notionUsers.forEach { user ->
+                            FilterChip(
+                                selected = settings.notionUserId == user.id,
+                                onClick = {
+                                    onSelectNotionUser(user.id, user.name, user.email)
+                                    manualUserName = user.name
+                                    manualUserEmail = user.email
+                                },
+                                label = { Text(user.name) }
+                            )
+                        }
+                    }
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = manualUserName,
+                        onValueChange = { manualUserName = it },
+                        label = { Text("Adın (Notion'da)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = manualUserEmail,
+                        onValueChange = { manualUserEmail = it },
+                        label = { Text("E-posta") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                TextButton(
+                    onClick = { onSelectNotionUser(settings.notionUserId, manualUserName, manualUserEmail) },
+                    contentPadding = PaddingValues(0.dp)
+                ) {
+                    Text("Kullanıcı bilgisini kaydet")
+                }
+
+                HorizontalDivider(color = extended.subtleBorder)
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Genel Notion Bildirimleri",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Çalışma alanındaki tüm yeni görevleri bildir; sana atananlar öncelikli rozetle ayrılır.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(checked = settings.notionNotifyAll, onCheckedChange = onSetNotionNotifyAll)
+                }
+
+                Text(
+                    text = "İlgi Alanı / Ekip Kelimeleri",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    settings.notionInterestKeywords.sorted().forEach { kw ->
+                        InputChip(
+                            selected = true,
+                            onClick = { onRemoveNotionKeyword(kw) },
+                            label = { Text(kw) },
+                            trailingIcon = {
+                                Icon(Icons.Filled.Close, contentDescription = "Kaldır", modifier = Modifier.size(15.dp))
+                            }
+                        )
+                    }
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = notionKeywordInput,
+                        onValueChange = { notionKeywordInput = it },
+                        label = { Text("Örn: bilgisayarcılar, backend") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = {
+                            if (notionKeywordInput.isNotBlank()) {
+                                onAddNotionKeyword(notionKeywordInput)
+                                notionKeywordInput = ""
+                            }
+                        }
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = "İlgi alanı ekle")
+                    }
+                }
+
+                Text(
+                    text = "Bitiş Hatırlatma Süresi",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        30 to "30 dk önce",
+                        120 to "2 saat önce",
+                        1440 to "1 gün önce"
+                    ).forEach { (mins, label) ->
+                        FilterChip(
+                            selected = settings.notionDeadlineReminderMinutes == mins,
+                            onClick = { onSetNotionDeadlineReminderMinutes(mins) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Senkron Aralığı (Canlı takip açıkken)",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(1 to "1 dk", 5 to "5 dk", 15 to "15 dk").forEach { (mins, label) ->
+                        FilterChip(
+                            selected = settings.notionSyncIntervalMinutes == mins,
+                            onClick = { onSetNotionInterval(mins) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // ============================================================
+        // 3. İZİNLER & SİSTEM
+        // ============================================================
+        item(key = "section-permissions") {
+            SettingsCardShell {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.Security, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text(
+                        text = "İzinler & Sistem",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                PermissionRow(
+                    label = "WhatsApp Bildirim Erişimi",
+                    granted = permissions.notificationAccessGranted,
+                    onFix = { openNotificationListenerSettings(context) }
+                )
+
+                if (!permissions.notificationAccessGranted) {
+                    RestrictedSettingsTwoStepCard(
+                        title = "Android 13–15 Kısıtlı Ayar Rehberi",
+                        subtitle = "Bildirim erişimi kilitliyse önce uygulama bilgisinden kısıtlı ayarı aç:"
+                    )
+                }
+
+                PermissionRow(
+                    label = "Bildirim Gönderme İzni",
+                    granted = permissions.postNotificationsGranted,
+                    onFix = onRequestPostNotificationPermission
+                )
+                PermissionRow(
+                    label = "Tam Zamanlı Alarm İzni",
+                    granted = permissions.exactAlarmGranted,
+                    onFix = {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            runCatching {
+                                context.startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM))
+                            }
+                        }
+                    }
+                )
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
                     PermissionRow(
-                        label = "Pil Kısıtlaması Kaldırma (Önerilir)",
-                        granted = permissions.ignoringBatteryOptimizations,
+                        label = "Tam Ekran Alarm İzni",
+                        granted = permissions.fullScreenIntentGranted,
                         onFix = {
                             runCatching {
-                                val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                val intent = Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT).apply {
                                     data = Uri.parse("package:${context.packageName}")
                                 }
                                 context.startActivity(intent)
                             }
                         }
                     )
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Canlı Arka Plan Takip Servisi", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                text = "Açıkken Notion'u ${settings.notionSyncIntervalMinutes} dk aralıkla kontrol eder (kapalıysa 15 dk).",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Switch(
-                            checked = settings.foregroundMonitoringEnabled,
-                            onCheckedChange = onToggleForegroundMonitoring
-                        )
-                    }
                 }
-            }
-        }
-
-        // 2. Notion Configuration
-        item {
-            Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.Notifications, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Notion Bağlantısı ve Filtreler", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                PermissionRow(
+                    label = "Pil Kısıtlaması Kaldırma (Önerilir)",
+                    granted = permissions.ignoringBatteryOptimizations,
+                    onFix = {
+                        runCatching {
+                            val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                                data = Uri.parse("package:${context.packageName}")
+                            }
+                            context.startActivity(intent)
+                        }
                     }
+                )
 
-                    TextButton(
-                        onClick = { showNotionGuide = !showNotionGuide },
-                        contentPadding = PaddingValues(0.dp)
-                    ) {
-                        Icon(if (showNotionGuide) Icons.Default.ExpandLess else Icons.Default.ExpandMore, contentDescription = null)
-                        Text("Notion Token nasıl alınır? (4 adım)")
-                    }
-                    AnimatedVisibility(visible = showNotionGuide) {
+                HorizontalDivider(color = extended.subtleBorder)
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "1. notion.so/my-integrations adresine git ve 'New integration' oluştur.\n" +
-                                "2. 'Internal Integration Secret' anahtarını kopyalayıp aşağıya yapıştır.\n" +
-                                "3. Bildirim almak istediğin tüm Notion veritabanlarını/sayfalarını aç -> sağ üst '...' -> Connections -> oluşturduğun entegrasyonu ekle.\n" +
-                                "4. 'Kullanıcıları Getir'e basıp kendi hesabını seç ve 'bilgisayarcılar' gibi ilgi alanı kelimelerini ayarla.",
+                            text = "Canlı Takip Servisi",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Açıkken Notion'u ${settings.notionSyncIntervalMinutes} dk aralıkla kontrol eder (kapalıysa 15 dk).",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-
-                    OutlinedTextField(
-                        value = notionTokenInput,
-                        onValueChange = { notionTokenInput = it },
-                        label = { Text("Notion Integration Token (ntn_... / secret_...)") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
+                    Spacer(Modifier.width(8.dp))
+                    Switch(
+                        checked = settings.foregroundMonitoringEnabled,
+                        onCheckedChange = onToggleForegroundMonitoring
                     )
+                }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(
-                            onClick = { onSaveNotionToken(notionTokenInput) },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("Token Kaydet") }
-                        OutlinedButton(
-                            onClick = { onTestNotionAndFetchUsers(notionTokenInput) },
-                            enabled = !isSyncingNotion,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            if (isSyncingNotion) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
-                                Text("Kullanıcıları Getir")
-                            }
+                HorizontalDivider(color = extended.subtleBorder)
+
+                Text(
+                    text = "Varsayılan Alarm Önceliği",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(
+                        0 to "Tam saatinde",
+                        15 to "15 dk önce",
+                        30 to "30 dk önce",
+                        60 to "1 saat önce"
+                    ).forEach { (mins, label) ->
+                        FilterChip(
+                            selected = settings.defaultAlarmLeadMinutes == mins,
+                            onClick = { onSetDefaultLeadMinutes(mins) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // ============================================================
+        // 4. GELİŞMİŞ — OPSİYONEL GEMİNİ AI (Collapsed by default)
+        // ============================================================
+        item(key = "section-advanced-ai") {
+            SettingsCardShell {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { showAdvancedAi = !showAdvancedAi }
+                        .padding(vertical = 2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                        Column {
+                            Text(
+                                text = "Gelişmiş — Opsiyonel Gemini AI",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (settings.isAiActive) {
+                                    "Gemini AI + Çevrimdışı Yedek Aktif"
+                                } else {
+                                    "Çevrimdışı Anahtar Kelime Motoru Aktif (API anahtarı isteğe bağlı)"
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (settings.isAiActive) extended.meetingAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
+                    Icon(
+                        imageVector = if (showAdvancedAi) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = if (showAdvancedAi) "Daralt" else "Genişlet"
+                    )
+                }
 
-                    if (notionUsers.isNotEmpty()) {
-                        Text("Kendini seç (Sana atanan görevler için):", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            notionUsers.forEach { user ->
+                AnimatedVisibility(visible = showAdvancedAi) {
+                    Column(
+                        modifier = Modifier.padding(top = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        HorizontalDivider(color = extended.subtleBorder)
+
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = if (settings.isAiActive) extended.meetingContainer.copy(alpha = 0.65f) else extended.surfaceInset,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (settings.isAiActive) {
+                                    "Aktif motor: Gemini AI + Çevrimdışı Yedek Aktif"
+                                } else {
+                                    "Aktif motor: Çevrimdışı Anahtar Kelime Motoru Aktif"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (settings.isAiActive) extended.onMeetingContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text("İnternette Gemini AI kullan", style = MaterialTheme.typography.bodyMedium)
+                            Switch(checked = aiEnabled, onCheckedChange = { aiEnabled = it })
+                        }
+
+                        OutlinedTextField(
+                            value = geminiKeyInput,
+                            onValueChange = {
+                                val wasBlank = geminiKeyInput.isBlank()
+                                geminiKeyInput = it
+                                if (wasBlank && it.isNotBlank()) {
+                                    aiEnabled = true
+                                } else if (it.isBlank()) {
+                                    aiEnabled = false
+                                }
+                            },
+                            label = { Text("Gemini API Anahtarı (isteğe bağlı)") },
+                            singleLine = true,
+                            visualTransformation = PasswordVisualTransformation(),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Text("Model", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            AppSettings.SUPPORTED_GEMINI_MODELS.forEach { model ->
                                 FilterChip(
-                                    selected = settings.notionUserId == user.id,
-                                    onClick = {
-                                        onSelectNotionUser(user.id, user.name, user.email)
-                                        manualUserName = user.name
-                                        manualUserEmail = user.email
-                                    },
-                                    label = { Text(user.name) }
+                                    selected = selectedGeminiModel == model,
+                                    onClick = { selectedGeminiModel = model },
+                                    label = { Text(model) }
                                 )
                             }
                         }
-                    }
 
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = manualUserName,
-                            onValueChange = { manualUserName = it },
-                            label = { Text("Adın (Notion'da)") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        OutlinedTextField(
-                            value = manualUserEmail,
-                            onValueChange = { manualUserEmail = it },
-                            label = { Text("E-posta") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                    TextButton(
-                        onClick = { onSelectNotionUser(settings.notionUserId, manualUserName, manualUserEmail) },
-                        contentPadding = PaddingValues(0.dp)
-                    ) {
-                        Text("Ad / E-posta bilgisini kaydet")
-                    }
-
-                    Text("İlgi Alanı / Ekip Kelimeleri:", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        settings.notionInterestKeywords.forEach { kw ->
-                            InputChip(
-                                selected = true,
-                                onClick = { onRemoveKeyword(kw) },
-                                label = { Text(kw) },
-                                trailingIcon = {
-                                    Icon(Icons.Default.Close, contentDescription = "Kaldır", modifier = Modifier.size(16.dp))
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                            Button(
+                                onClick = { onSaveGemini(geminiKeyInput, selectedGeminiModel, aiEnabled) },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Kaydet") }
+                            OutlinedButton(
+                                onClick = { onVerifyGeminiConnection(geminiKeyInput, selectedGeminiModel) },
+                                enabled = !isCheckingAi,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                if (isCheckingAi) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Text("Bağlantıyı Doğrula")
                                 }
-                            )
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(
-                            value = keywordInput,
-                            onValueChange = { keywordInput = it },
-                            label = { Text("Örn: bilgisayarcılar, backend") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Button(onClick = {
-                            onAddKeyword(keywordInput)
-                            keywordInput = ""
-                        }) {
-                            Icon(Icons.Default.Add, contentDescription = "Ekle")
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("Tüm yeni görevleri bildir (filtre kapalı)", style = MaterialTheme.typography.bodySmall)
-                        Switch(checked = settings.notionNotifyAll, onCheckedChange = onSetNotionNotifyAll)
-                    }
-
-                    Text("Kontrol Aralığı (Canlı servis açıkken):", style = MaterialTheme.typography.labelMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(1 to "1 dk", 5 to "5 dk", 15 to "15 dk").forEach { (mins, label) ->
-                            FilterChip(
-                                selected = settings.notionSyncIntervalMinutes == mins,
-                                onClick = { onSetNotionInterval(mins) },
-                                label = { Text(label) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Hybrid AI Engine (Gemini + Offline Fallback)
-        item {
-            Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Default.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Hibrit Analiz Motoru (Online AI + Offline)", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    }
-                    Text(
-                        text = "İnternet varsa ve API anahtarı giriliyse Gemini AI analiz eder; internet yoksa veya hata olursa otomatik olarak cihaz içi Türkçe kural motoru devreye girer.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Text("İnternette Gemini AI kullan", style = MaterialTheme.typography.bodyMedium)
-                        Switch(checked = aiEnabled, onCheckedChange = { aiEnabled = it })
-                    }
-
-                    OutlinedTextField(
-                        value = geminiKeyInput,
-                        onValueChange = { geminiKeyInput = it },
-                        label = { Text("Gemini API Anahtarı (opsiyonel)") },
-                        singleLine = true,
-                        visualTransformation = PasswordVisualTransformation(),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-
-                    Text("Model:", style = MaterialTheme.typography.labelMedium)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        AppSettings.SUPPORTED_GEMINI_MODELS.forEach { model ->
-                            FilterChip(
-                                selected = selectedGeminiModel == model,
-                                onClick = { selectedGeminiModel = model },
-                                label = { Text(model) }
-                            )
-                        }
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                        Button(
-                            onClick = { onSaveGemini(geminiKeyInput, selectedGeminiModel, aiEnabled) },
-                            modifier = Modifier.weight(1f)
-                        ) { Text("AI Ayarlarını Kaydet") }
-                        OutlinedButton(
-                            onClick = { onTestGemini(geminiKeyInput, selectedGeminiModel) },
-                            enabled = !isTestingAi,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            if (isTestingAi) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                            } else {
-                                Text("API Test Et")
                             }
                         }
                     }
@@ -373,51 +808,264 @@ fun SettingsScreen(
             }
         }
 
-        // 4. Default Alarm Lead Time
-        item {
-            Card(shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Varsayılan Alarm Önceliği", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(0 to "Tam saatinde", 15 to "15 dk önce", 30 to "30 dk önce", 60 to "1 saat önce").forEach { (mins, label) ->
-                            FilterChip(
-                                selected = settings.defaultAlarmLeadMinutes == mins,
-                                onClick = { onSetDefaultLeadMinutes(mins) },
-                                label = { Text(label) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
+        item { Spacer(Modifier.height(20.dp)) }
+    }
 
-        item { Spacer(Modifier.height(16.dp)) }
+    if (showAddChatDialog) {
+        AddWhatsAppChatDialog(
+            onDismiss = { showAddChatDialog = false },
+            onConfirm = { name, isGroup ->
+                onAddChatManually(name, isGroup)
+                showAddChatDialog = false
+            }
+        )
     }
 }
 
 @Composable
+private fun SettingsCardShell(content: @Composable () -> Unit) {
+    val extended = ZamanNotThemeTokens.colors
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, extended.subtleBorder),
+        shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+private fun TrackingModeOption(
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    val extended = ZamanNotThemeTokens.colors
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(14.dp),
+        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f) else extended.surfaceInset,
+        border = BorderStroke(
+            width = if (selected) 1.5.dp else 1.dp,
+            color = if (selected) MaterialTheme.colorScheme.primary else extended.subtleBorder
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier.padding(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Filled.CheckCircle,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                modifier = Modifier.size(20.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun WhatsAppChatRow(
+    chat: TrackedGroupEntity,
+    trackAllMode: Boolean,
+    onToggleTracked: (Boolean) -> Unit,
+    onToggleMuted: (Boolean) -> Unit,
+    onDelete: () -> Unit
+) {
+    val extended = ZamanNotThemeTokens.colors
+    val isActiveInCurrentMode = if (trackAllMode) !chat.isMuted else (chat.isTracked && !chat.isMuted)
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = extended.surfaceInset,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = if (chat.isGroup) extended.meetingContainer else extended.notionContainer
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(
+                        imageVector = if (chat.isGroup) Icons.Filled.Group else Icons.Filled.Person,
+                        contentDescription = null,
+                        tint = if (chat.isGroup) extended.onMeetingContainer else extended.onNotionContainer,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = if (chat.isGroup) "Grup" else "Kişi",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (chat.isGroup) extended.onMeetingContainer else extended.onNotionContainer
+                    )
+                }
+            }
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = chat.displayName,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val statusHint = when {
+                    trackAllMode && chat.isMuted -> "Sessizde (izlenmiyor)"
+                    trackAllMode -> "İzleniyor"
+                    chat.isTracked && !chat.isMuted -> "Seçili · İzleniyor"
+                    else -> "Takipte değil"
+                }
+                Text(
+                    text = statusHint,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isActiveInCurrentMode) extended.meetingAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Switch(
+                checked = isActiveInCurrentMode,
+                onCheckedChange = { active ->
+                    if (trackAllMode) {
+                        onToggleMuted(!active)
+                    } else {
+                        if (active && chat.isMuted) {
+                            onToggleMuted(false)
+                        }
+                        onToggleTracked(active)
+                    }
+                }
+            )
+
+            IconButton(onClick = onDelete) {
+                Icon(
+                    Icons.Filled.Delete,
+                    contentDescription = "Sohbeti sil",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AddWhatsAppChatDialog(
+    onDismiss: () -> Unit,
+    onConfirm: (displayName: String, isGroup: Boolean) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    var isGroup by remember { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Grup veya Kişi Ekle", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("WhatsApp adı") },
+                    placeholder = { Text("Örn: Bilgisayarcılar veya Ahmet") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = isGroup,
+                        onClick = { isGroup = true },
+                        leadingIcon = { Icon(Icons.Filled.Group, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Grup") }
+                    )
+                    FilterChip(
+                        selected = !isGroup,
+                        onClick = { isGroup = false },
+                        leadingIcon = { Icon(Icons.Filled.Person, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        label = { Text("Kişi") }
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (name.trim().isNotEmpty()) {
+                        onConfirm(name.trim(), isGroup)
+                    }
+                },
+                enabled = name.trim().isNotEmpty()
+            ) { Text("Ekle") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("İptal") }
+        }
+    )
+}
+
+@Composable
 private fun PermissionRow(label: String, granted: Boolean, onFix: () -> Unit) {
+    val extended = ZamanNotThemeTokens.colors
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f)
+        ) {
             Icon(
-                imageVector = if (granted) Icons.Default.CheckCircle else Icons.Default.Warning,
+                imageVector = if (granted) Icons.Filled.CheckCircle else Icons.Filled.Warning,
                 contentDescription = null,
-                tint = if (granted) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.tertiary,
-                modifier = Modifier.size(18.dp)
+                tint = if (granted) extended.meetingAccent else extended.personalAccent,
+                modifier = Modifier.size(19.dp)
             )
-            Spacer(Modifier.width(8.dp))
-            Text(label, style = MaterialTheme.typography.bodySmall)
+            Text(label, style = MaterialTheme.typography.bodyMedium)
         }
         if (!granted) {
-            TextButton(onClick = onFix, contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                Text("Aç", style = MaterialTheme.typography.labelMedium)
+            TextButton(onClick = onFix) {
+                Text("Aç", fontWeight = FontWeight.SemiBold)
             }
         } else {
-            Text("Açık", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+            Surface(shape = RoundedCornerShape(50), color = extended.meetingContainer) {
+                Text(
+                    text = "Açık",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = extended.onMeetingContainer,
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp)
+                )
+            }
         }
     }
 }

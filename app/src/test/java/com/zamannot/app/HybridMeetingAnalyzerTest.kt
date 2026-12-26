@@ -4,18 +4,24 @@ import com.zamannot.app.domain.ActiveMeetingContext
 import com.zamannot.app.domain.AiMeetingAnalyzer
 import com.zamannot.app.domain.AnalysisEngine
 import com.zamannot.app.domain.AnalyzerMessage
-import com.zamannot.app.domain.GeminiMeetingAnalyzer
+import com.zamannot.app.domain.GeminiHttpException
 import com.zamannot.app.domain.GeminiRestClient
 import com.zamannot.app.domain.HybridMeetingAnalyzer
 import com.zamannot.app.domain.MeetingAnalysisResult
 import com.zamannot.app.domain.MeetingStatus
 import com.zamannot.app.domain.OfflineTurkishMeetingAnalyzer
 import kotlinx.coroutines.test.runTest
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.IOException
+import java.net.SocketTimeoutException
 import java.time.ZoneId
 import java.time.ZonedDateTime
 
@@ -25,7 +31,8 @@ class HybridMeetingAnalyzerTest {
     private val nowMillis = nowZdt.toInstant().toEpochMilli()
 
     @Test
-    fun `online with key uses Gemini AI analyzer`() = runTest {
+    fun `online with key uses Gemini AI analyzer and forwards customKeywords`() = runTest {
+        var receivedKeywords: Set<String> = emptySet()
         val aiResult = MeetingAnalysisResult(
             status = MeetingStatus.CONFIRMED,
             title = "AI Toplantısı",
@@ -45,8 +52,12 @@ class HybridMeetingAnalyzerTest {
                 groupDisplayName: String,
                 messages: List<AnalyzerMessage>,
                 activeMeeting: ActiveMeetingContext?,
-                nowMillis: Long
-            ) = aiResult
+                nowMillis: Long,
+                customKeywords: Set<String>
+            ): MeetingAnalysisResult {
+                receivedKeywords = customKeywords
+                return aiResult
+            }
         }
         val hybrid = HybridMeetingAnalyzer(
             isNetworkAvailable = { true },
@@ -60,11 +71,13 @@ class HybridMeetingAnalyzerTest {
             groupDisplayName = "Ekip",
             messages = listOf(AnalyzerMessage(1, "Kerem", "20:00 kesin toplantı var", nowMillis)),
             activeMeeting = null,
-            nowMillis = nowMillis
+            nowMillis = nowMillis,
+            customKeywords = setOf("basketbol", "mülakat")
         )
         assertNotNull(res)
         assertEquals(AnalysisEngine.GEMINI_AI, res!!.engine)
         assertEquals("AI Toplantısı", res.title)
+        assertEquals(setOf("basketbol", "mülakat"), receivedKeywords)
     }
 
     @Test
@@ -76,7 +89,8 @@ class HybridMeetingAnalyzerTest {
                 groupDisplayName: String,
                 messages: List<AnalyzerMessage>,
                 activeMeeting: ActiveMeetingContext?,
-                nowMillis: Long
+                nowMillis: Long,
+                customKeywords: Set<String>
             ): MeetingAnalysisResult? {
                 throw IOException("Network timeout")
             }
@@ -110,7 +124,8 @@ class HybridMeetingAnalyzerTest {
                 groupDisplayName: String,
                 messages: List<AnalyzerMessage>,
                 activeMeeting: ActiveMeetingContext?,
-                nowMillis: Long
+                nowMillis: Long,
+                customKeywords: Set<String>
             ): MeetingAnalysisResult? {
                 aiCalled = true
                 return null
@@ -137,7 +152,8 @@ class HybridMeetingAnalyzerTest {
     }
 
     @Test
-    fun `GeminiRestClient parses Interactions v1 model_output steps correctly`() {
+    fun `GeminiRestClient parses Interactions v1 model_output steps and fallback outputs correctly`() {
+        val client = GeminiRestClient()
         val raw = """
             {
               "id": "int_123",
@@ -153,8 +169,153 @@ class HybridMeetingAnalyzerTest {
               ]
             }
         """.trimIndent()
-        val extracted = GeminiRestClient().extractModelOutputText(raw)
+        val extracted = client.extractModelOutputText(raw)
         assertTrue(extracted.contains("CONFIRMED"))
         assertEquals("""{"status":"CONFIRMED","title":"Test"}""", extracted)
+
+        val fallbackRaw = """{"output_text":"{\"ok\":true,\"message\":\"Hazır\"}"}"""
+        assertEquals("""{"ok":true,"message":"Hazır"}""", client.extractModelOutputText(fallbackRaw))
+    }
+
+    @Test
+    fun `GeminiRestClient retries v1beta once when v1 returns HTTP 404`() = runTest {
+        val calledUrls = mutableListOf<String>()
+        val okJson = """
+            {
+              "steps": [
+                {
+                  "type": "model_output",
+                  "content": [
+                    { "type": "text", "text": "{\"ok\":true,\"message\":\"Hazır\"}" }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val url = chain.request().url.toString()
+                calledUrls.add(url)
+                if (url.contains("/v1/interactions")) {
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(404)
+                        .message("Not Found")
+                        .body("""{"error":"not found"}""".toResponseBody("application/json".toMediaType()))
+                        .build()
+                } else {
+                    Response.Builder()
+                        .request(chain.request())
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .body(okJson.toResponseBody("application/json".toMediaType()))
+                        .build()
+                }
+            }
+            .build()
+
+        val gemini = GeminiRestClient(httpClient = fakeClient)
+        val result = gemini.testConnection(apiKey = "test-key", model = "gemini-helium")
+        assertTrue(result.isSuccess)
+        assertEquals(
+            listOf(
+                GeminiRestClient.DEFAULT_PRIMARY_ENDPOINT,
+                GeminiRestClient.DEFAULT_FALLBACK_ENDPOINT
+            ),
+            calledUrls
+        )
+    }
+
+    @Test
+    fun `GeminiRestClient formats crisp Turkish error diagnostics`() {
+        val client = GeminiRestClient()
+        assertTrue(client.formatConnectionError(GeminiHttpException(400, "bad key"), "gemini-helium").contains("Geçersiz"))
+        assertTrue(client.formatConnectionError(GeminiHttpException(403, "forbidden"), "gemini-helium").contains("yetkisiz"))
+        assertTrue(client.formatConnectionError(GeminiHttpException(429, "quota"), "gemini-helium").contains("kota"))
+        assertTrue(client.formatConnectionError(SocketTimeoutException("timeout"), "gemini-helium").contains("zaman aşımına"))
+        assertTrue(client.formatConnectionError(IOException("network down"), "gemini-helium").contains("ağ hatası"))
+    }
+
+    @Test
+    fun `blank API key runs offline directly with zero network check and forwards customKeywords`() = runTest {
+        var networkChecked = false
+        var aiCalled = false
+        val spyAi = object : AiMeetingAnalyzer {
+            override suspend fun analyze(
+                apiKey: String,
+                model: String,
+                groupDisplayName: String,
+                messages: List<AnalyzerMessage>,
+                activeMeeting: ActiveMeetingContext?,
+                nowMillis: Long,
+                customKeywords: Set<String>
+            ): MeetingAnalysisResult? {
+                aiCalled = true
+                return null
+            }
+        }
+        val hybrid = HybridMeetingAnalyzer(
+            isNetworkAvailable = {
+                networkChecked = true
+                true
+            },
+            aiAnalyzer = spyAi,
+            offlineAnalyzer = OfflineTurkishMeetingAnalyzer(zoneId)
+        )
+        val res = hybrid.analyze(
+            aiEnabled = true,
+            geminiApiKey = "   ",
+            geminiModel = "gemini-helium",
+            groupDisplayName = "Arkadaşlar",
+            messages = listOf(AnalyzerMessage(1, "Mert", "Yarın 21:00'de basketbol var", nowMillis)),
+            activeMeeting = null,
+            nowMillis = nowMillis,
+            customKeywords = setOf("basketbol")
+        )
+        assertEquals(false, networkChecked)
+        assertEquals(false, aiCalled)
+        assertNotNull(res)
+        assertEquals(AnalysisEngine.OFFLINE_NLP, res!!.engine)
+        assertEquals(MeetingStatus.CONFIRMED, res.status)
+        assertEquals("Basketbol", res.title)
+    }
+
+    @Test
+    fun `AI failure preserves customKeywords on offline fallback`() = runTest {
+        val failingAi = object : AiMeetingAnalyzer {
+            override suspend fun analyze(
+                apiKey: String,
+                model: String,
+                groupDisplayName: String,
+                messages: List<AnalyzerMessage>,
+                activeMeeting: ActiveMeetingContext?,
+                nowMillis: Long,
+                customKeywords: Set<String>
+            ): MeetingAnalysisResult? {
+                throw IOException("Offline fallback test")
+            }
+        }
+        val hybrid = HybridMeetingAnalyzer(
+            isNetworkAvailable = { true },
+            aiAnalyzer = failingAi,
+            offlineAnalyzer = OfflineTurkishMeetingAnalyzer(zoneId)
+        )
+        val res = hybrid.analyze(
+            aiEnabled = true,
+            geminiApiKey = "test-key",
+            geminiModel = "gemini-helium",
+            groupDisplayName = "Bölüm",
+            messages = listOf(AnalyzerMessage(1, "Hoca", "Yarın 10:00'da sınav var", nowMillis)),
+            activeMeeting = null,
+            nowMillis = nowMillis,
+            customKeywords = setOf("sınav")
+        )
+        assertNotNull(res)
+        assertEquals(AnalysisEngine.OFFLINE_NLP, res!!.engine)
+        assertEquals(MeetingStatus.CONFIRMED, res.status)
+        assertEquals("Vize / Sınav", res.title)
     }
 }
+

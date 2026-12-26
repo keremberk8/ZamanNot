@@ -11,11 +11,27 @@ data class ParsedWhatsAppMessage(
     val messageText: String,
     val timestampMillis: Long,
     val dedupKey: String,
-    val packageName: String
+    val packageName: String,
+    val isGroup: Boolean = true
+)
+
+data class ParsedChatText(
+    val groupDisplayName: String,
+    val senderName: String,
+    val messageText: String,
+    val isGroup: Boolean
+)
+
+data class RawStyleMessage(
+    val senderName: String?,
+    val text: String?,
+    val timestampMillis: Long
 )
 
 object WhatsAppNotificationParser {
     val WHATSAPP_PACKAGES = setOf("com.whatsapp", "com.whatsapp.w4b")
+
+    private val SELF_LABELS = setOf("ben", "you", "me")
 
     private val SUMMARY_PATTERNS = listOf(
         Regex("""^\d+\s*(?:yeni\s*)?mesaj$""", RegexOption.IGNORE_CASE),
@@ -45,6 +61,16 @@ object WhatsAppNotificationParser {
         "çıkartma", "sticker", "gif", "belge", "document"
     )
 
+    private fun isSelfLabel(name: String?): Boolean {
+        val norm = TurkishTextUtils.lowercaseTr(name?.trim().orEmpty())
+        return norm.isEmpty() || norm in SELF_LABELS
+    }
+
+    private fun isAppPlaceholderName(name: String): Boolean {
+        val lower = TurkishTextUtils.lowercaseTr(name.trim())
+        return lower.isEmpty() || lower == "whatsapp" || lower == "whatsapp business"
+    }
+
     fun isSystemOrSummaryMessage(text: String): Boolean {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return true
@@ -66,16 +92,17 @@ object WhatsAppNotificationParser {
         return "$groupKey|$normalizedSender|$bucket|$normalizedText"
     }
 
-    fun parseGroupSenderAndText(
+    fun parseChatText(
         rawTitle: String,
         rawText: String,
         conversationTitle: String?
-    ): Triple<String, String, String>? {
+    ): ParsedChatText? {
         val cleanConv = conversationTitle?.let { TurkishTextUtils.cleanGroupDisplayName(it) }.orEmpty()
         val cleanTitle = TurkishTextUtils.cleanGroupDisplayName(rawTitle)
 
         val groupDisplayName: String
         val senderName: String
+        val isGroup: Boolean
         val messageText = rawText.trim()
 
         if (cleanConv.isNotEmpty()) {
@@ -85,26 +112,176 @@ object WhatsAppNotificationParser {
             } else {
                 cleanTitle.ifBlank { "Üye" }
             }
+            isGroup = true
         } else if (cleanTitle.contains(":")) {
-            // Classic WhatsApp format: "Grup Adı: Gönderen"
+            // Classic WhatsApp group format: "Grup Adı: Gönderen"
             groupDisplayName = TurkishTextUtils.cleanGroupDisplayName(cleanTitle.substringBefore(":"))
             senderName = cleanTitle.substringAfter(":").trim().ifBlank { "Üye" }
+            isGroup = true
         } else if (cleanTitle.contains(" @ ")) {
             // Alternate Android notification format: "Gönderen @ Grup Adı"
             senderName = cleanTitle.substringBefore(" @ ").trim().ifBlank { "Üye" }
             groupDisplayName = TurkishTextUtils.cleanGroupDisplayName(cleanTitle.substringAfter(" @ "))
+            isGroup = true
         } else {
-            // 1-on-1 or ungrouped message: still discoverable under title
+            // 1-on-1 personal WhatsApp contact chat
             groupDisplayName = cleanTitle
             senderName = cleanTitle
+            isGroup = false
         }
 
         if (groupDisplayName.isBlank() || messageText.isBlank()) return null
         if (isSystemOrSummaryMessage(messageText)) return null
-        val lowerGroup = TurkishTextUtils.lowercaseTr(groupDisplayName)
-        if (lowerGroup == "whatsapp" || lowerGroup == "whatsapp business") return null
+        if (isAppPlaceholderName(groupDisplayName)) return null
 
-        return Triple(groupDisplayName, senderName, messageText)
+        return ParsedChatText(
+            groupDisplayName = groupDisplayName,
+            senderName = senderName,
+            messageText = messageText,
+            isGroup = isGroup
+        )
+    }
+
+    fun parseGroupSenderAndText(
+        rawTitle: String,
+        rawText: String,
+        conversationTitle: String?
+    ): Triple<String, String, String>? {
+        val parsed = parseChatText(rawTitle, rawText, conversationTitle) ?: return null
+        return Triple(parsed.groupDisplayName, parsed.senderName, parsed.messageText)
+    }
+
+    fun parseMessagingStyleMessages(
+        packageName: String,
+        isGroupConversation: Boolean,
+        conversationTitle: String?,
+        fallbackTitle: String,
+        messages: List<RawStyleMessage>,
+        postTimeMillis: Long
+    ): List<ParsedWhatsAppMessage> {
+        if (messages.isEmpty()) return emptyList()
+
+        val cleanConv = conversationTitle?.let { TurkishTextUtils.cleanGroupDisplayName(it) }.orEmpty()
+        val cleanFallback = TurkishTextUtils.cleanGroupDisplayName(fallbackTitle)
+        val baseIsGroup = isGroupConversation ||
+            cleanConv.isNotEmpty() ||
+            cleanFallback.contains(":") ||
+            cleanFallback.contains(" @ ")
+
+        val rawGroup = when {
+            cleanConv.isNotEmpty() -> cleanConv
+            cleanFallback.contains(":") -> TurkishTextUtils.cleanGroupDisplayName(cleanFallback.substringBefore(":"))
+            cleanFallback.contains(" @ ") -> TurkishTextUtils.cleanGroupDisplayName(cleanFallback.substringAfter(" @ "))
+            cleanFallback.isNotEmpty() && !isAppPlaceholderName(cleanFallback) -> cleanFallback
+            else -> messages.lastOrNull { !isSelfLabel(it.senderName) }?.senderName.orEmpty()
+        }
+
+        val groupDisplayName = TurkishTextUtils.cleanGroupDisplayName(rawGroup)
+        if (isAppPlaceholderName(groupDisplayName)) return emptyList()
+
+        val groupKey = TurkishTextUtils.normalizeGroupKey(groupDisplayName)
+        val hasDifferentSender = messages.any { msg ->
+            val rawSender = msg.senderName?.trim().orEmpty()
+            !isSelfLabel(rawSender) && TurkishTextUtils.normalizeGroupKey(rawSender) != groupKey
+        }
+        val resolvedIsGroup = baseIsGroup || hasDifferentSender
+
+        val results = mutableListOf<ParsedWhatsAppMessage>()
+        for (msg in messages) {
+            val text = msg.text?.trim().orEmpty()
+            if (isSystemOrSummaryMessage(text)) continue
+            val rawSender = msg.senderName?.trim().orEmpty()
+            val sender = if (isSelfLabel(rawSender)) {
+                "Ben"
+            } else {
+                rawSender
+            }
+            val ts = if (msg.timestampMillis > 0L) msg.timestampMillis else postTimeMillis
+            results.add(
+                ParsedWhatsAppMessage(
+                    groupKey = groupKey,
+                    groupDisplayName = groupDisplayName,
+                    senderName = sender,
+                    messageText = text,
+                    timestampMillis = ts,
+                    dedupKey = buildDedupKey(groupKey, sender, text, ts),
+                    packageName = packageName,
+                    isGroup = resolvedIsGroup
+                )
+            )
+        }
+        return results
+    }
+
+    fun parseTextLinesFallback(
+        packageName: String,
+        rawTitle: String,
+        conversationTitle: String?,
+        lines: List<String>,
+        postTimeMillis: Long
+    ): List<ParsedWhatsAppMessage> {
+        if (lines.isEmpty()) return emptyList()
+
+        val cleanConv = conversationTitle?.let { TurkishTextUtils.cleanGroupDisplayName(it) }.orEmpty()
+        val cleanTitle = TurkishTextUtils.cleanGroupDisplayName(rawTitle)
+
+        val groupDisplayName = when {
+            cleanConv.isNotEmpty() -> cleanConv
+            cleanTitle.contains(":") -> TurkishTextUtils.cleanGroupDisplayName(cleanTitle.substringBefore(":"))
+            cleanTitle.contains(" @ ") -> TurkishTextUtils.cleanGroupDisplayName(cleanTitle.substringAfter(" @ "))
+            else -> cleanTitle
+        }
+        if (isAppPlaceholderName(groupDisplayName)) return emptyList()
+
+        val baseIsGroup = cleanConv.isNotEmpty() ||
+            cleanTitle.contains(":") ||
+            cleanTitle.contains(" @ ")
+        val groupKey = TurkishTextUtils.normalizeGroupKey(groupDisplayName)
+        val results = mutableListOf<ParsedWhatsAppMessage>()
+
+        for ((idx, rawLine) in lines.withIndex()) {
+            val line = rawLine.trim()
+            if (line.isBlank()) continue
+            val split = splitSenderAndBodyLine(line)
+            val sender: String
+            val body: String
+            val lineIsGroup: Boolean
+            if (split != null) {
+                sender = split.first
+                body = split.second
+                lineIsGroup = baseIsGroup || TurkishTextUtils.normalizeGroupKey(sender) != groupKey
+            } else {
+                sender = if (baseIsGroup) "Üye" else groupDisplayName
+                body = line
+                lineIsGroup = baseIsGroup
+            }
+            if (isSystemOrSummaryMessage(body)) continue
+            val ts = postTimeMillis + idx
+            results.add(
+                ParsedWhatsAppMessage(
+                    groupKey = groupKey,
+                    groupDisplayName = groupDisplayName,
+                    senderName = sender,
+                    messageText = body,
+                    timestampMillis = ts,
+                    dedupKey = buildDedupKey(groupKey, sender, body, ts),
+                    packageName = packageName,
+                    isGroup = lineIsGroup
+                )
+            )
+        }
+        return results
+    }
+
+    private fun splitSenderAndBodyLine(line: String): Pair<String, String>? {
+        val colonIdx = line.indexOf(": ")
+        if (colonIdx !in 1..40) return null
+        val candidateSender = line.substring(0, colonIdx).trim()
+        val candidateBody = line.substring(colonIdx + 2).trim()
+        if (candidateSender.isEmpty() || candidateBody.isEmpty()) return null
+        // Avoid splitting time expressions like "15: 00" or bare numeric prefixes
+        if (candidateSender.all { it.isDigit() }) return null
+        return candidateSender to candidateBody
     }
 
     fun extractFromNotification(
@@ -116,7 +293,6 @@ object WhatsAppNotificationParser {
         if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return emptyList()
 
         val extras = notification.extras ?: return emptyList()
-        val results = mutableListOf<ParsedWhatsAppMessage>()
 
         // 1. Prefer NotificationCompat.MessagingStyle (richest multi-message payload)
         val messagingStyle = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
@@ -124,37 +300,23 @@ object WhatsAppNotificationParser {
             val convTitle = messagingStyle.conversationTitle?.toString()
                 ?: extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
             val fallbackTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
-            val isGroup = messagingStyle.isGroupConversation || !convTitle.isNullOrBlank()
-            val rawGroup = when {
-                !convTitle.isNullOrBlank() -> convTitle
-                isGroup && fallbackTitle.isNotBlank() -> fallbackTitle
-                else -> messagingStyle.messages.lastOrNull()?.person?.name?.toString() ?: fallbackTitle
+            val styleMessages = messagingStyle.messages.map { msg ->
+                RawStyleMessage(
+                    senderName = msg.person?.name?.toString(),
+                    text = msg.text?.toString(),
+                    timestampMillis = msg.timestamp
+                )
             }
-            val groupDisplayName = TurkishTextUtils.cleanGroupDisplayName(rawGroup)
-            val lowerGroup = TurkishTextUtils.lowercaseTr(groupDisplayName)
-            if (groupDisplayName.isNotBlank() && lowerGroup != "whatsapp" && lowerGroup != "whatsapp business") {
-                val groupKey = TurkishTextUtils.normalizeGroupKey(groupDisplayName)
-                for (msg in messagingStyle.messages) {
-                    val text = msg.text?.toString()?.trim().orEmpty()
-                    if (isSystemOrSummaryMessage(text)) continue
-                    val sender = msg.person?.name?.toString()?.trim().orEmpty().ifBlank { "Ben" }
-                    val ts = if (msg.timestamp > 0L) msg.timestamp else postTimeMillis
-                    results.add(
-                        ParsedWhatsAppMessage(
-                            groupKey = groupKey,
-                            groupDisplayName = groupDisplayName,
-                            senderName = sender,
-                            messageText = text,
-                            timestampMillis = ts,
-                            dedupKey = buildDedupKey(groupKey, sender, text, ts),
-                            packageName = packageName
-                        )
-                    )
-                }
-            }
+            val parsedStyle = parseMessagingStyleMessages(
+                packageName = packageName,
+                isGroupConversation = messagingStyle.isGroupConversation,
+                conversationTitle = convTitle,
+                fallbackTitle = fallbackTitle,
+                messages = styleMessages,
+                postTimeMillis = postTimeMillis
+            )
+            if (parsedStyle.isNotEmpty()) return parsedStyle
         }
-
-        if (results.isNotEmpty()) return results
 
         // 2. Fallback to standard EXTRA_TITLE / EXTRA_TEXT / EXTRA_TEXT_LINES
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
@@ -162,44 +324,33 @@ object WhatsAppNotificationParser {
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
 
         val lines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
-        if (!lines.isNullOrEmpty() && !convTitle.isNullOrBlank()) {
-            for ((idx, lineSeq) in lines.withIndex()) {
-                val line = lineSeq?.toString()?.trim().orEmpty()
-                if (line.isBlank()) continue
-                val sender = if (line.contains(":")) line.substringBefore(":").trim() else "Üye"
-                val body = if (line.contains(":")) line.substringAfter(":").trim() else line
-                if (isSystemOrSummaryMessage(body)) continue
-                val groupDisplayName = TurkishTextUtils.cleanGroupDisplayName(convTitle)
-                val groupKey = TurkishTextUtils.normalizeGroupKey(groupDisplayName)
-                val ts = postTimeMillis + idx
-                results.add(
-                    ParsedWhatsAppMessage(
-                        groupKey = groupKey,
-                        groupDisplayName = groupDisplayName,
-                        senderName = sender,
-                        messageText = body,
-                        timestampMillis = ts,
-                        dedupKey = buildDedupKey(groupKey, sender, body, ts),
-                        packageName = packageName
-                    )
-                )
-            }
-            if (results.isNotEmpty()) return results
+            ?.mapNotNull { it?.toString() }
+            .orEmpty()
+        if (lines.isNotEmpty()) {
+            val parsedLines = parseTextLinesFallback(
+                packageName = packageName,
+                rawTitle = title,
+                conversationTitle = convTitle,
+                lines = lines,
+                postTimeMillis = postTimeMillis
+            )
+            if (parsedLines.isNotEmpty()) return parsedLines
         }
 
-        val parsed = parseGroupSenderAndText(title, text, convTitle) ?: return emptyList()
-        val (groupDisplayName, senderName, body) = parsed
-        val groupKey = TurkishTextUtils.normalizeGroupKey(groupDisplayName)
+        val parsed = parseChatText(title, text, convTitle) ?: return emptyList()
+        val groupKey = TurkishTextUtils.normalizeGroupKey(parsed.groupDisplayName)
         return listOf(
             ParsedWhatsAppMessage(
                 groupKey = groupKey,
-                groupDisplayName = groupDisplayName,
-                senderName = senderName,
-                messageText = body,
+                groupDisplayName = parsed.groupDisplayName,
+                senderName = parsed.senderName,
+                messageText = parsed.messageText,
                 timestampMillis = postTimeMillis,
-                dedupKey = buildDedupKey(groupKey, senderName, body, postTimeMillis),
-                packageName = packageName
+                dedupKey = buildDedupKey(groupKey, parsed.senderName, parsed.messageText, postTimeMillis),
+                packageName = packageName,
+                isGroup = parsed.isGroup
             )
         )
     }
 }
+

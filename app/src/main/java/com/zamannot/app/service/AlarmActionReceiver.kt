@@ -3,6 +3,7 @@ package com.zamannot.app.service
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
 import com.zamannot.app.ZamanNotApplication
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -24,16 +25,39 @@ class AlarmActionReceiver : BroadcastReceiver() {
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
                         val meeting = app.container.database.meetingNoteDao().getById(meetingId) ?: return@launch
-                        val res = AlarmScheduler.scheduleOneTapMeetingAlarm(context, meeting, leadMinutes)
-                        if (res.success) {
-                            app.container.database.meetingNoteDao().markAlarmSet(
-                                id = meeting.id,
-                                alarmSet = true,
-                                alarmTimeMillis = res.alarmTimeMillis,
-                                leadMinutes = leadMinutes,
-                                updatedAtMillis = System.currentTimeMillis()
-                            )
+                        AlarmScheduler.createAndScheduleMeetingAlarm(
+                            context = context,
+                            alarmDao = app.container.database.alarmDao(),
+                            meetingNoteDao = app.container.database.meetingNoteDao(),
+                            meeting = meeting,
+                            leadMinutes = leadMinutes
+                        )
+                        if (notificationId > 0) {
+                            app.container.notificationHelper.cancel(notificationId)
                         }
+                    } finally {
+                        pendingResult.finish()
+                    }
+                }
+            }
+
+            NotificationHelper.ACTION_SET_NOTION_ALARM -> {
+                val pageId = intent.getStringExtra(AlarmScheduler.EXTRA_NOTION_PAGE_ID) ?: return
+                val leadMinutes = intent.getIntExtra(NotificationHelper.EXTRA_LEAD_MINUTES, 15)
+                val notificationId = intent.getIntExtra(NotificationHelper.EXTRA_NOTIFICATION_ID, -1)
+                if (pageId.isBlank()) return
+
+                val pendingResult = goAsync()
+                CoroutineScope(Dispatchers.IO).launch {
+                    try {
+                        val task = app.container.database.notionTaskDao().getById(pageId) ?: return@launch
+                        AlarmScheduler.createAndScheduleNotionAlarm(
+                            context = context,
+                            alarmDao = app.container.database.alarmDao(),
+                            notionTaskDao = app.container.database.notionTaskDao(),
+                            task = task,
+                            leadMinutes = leadMinutes
+                        )
                         if (notificationId > 0) {
                             app.container.notificationHelper.cancel(notificationId)
                         }
@@ -44,9 +68,62 @@ class AlarmActionReceiver : BroadcastReceiver() {
             }
 
             AlarmScheduler.ACTION_FIRE_EXACT_ALARM -> {
-                val title = intent.getStringExtra(AlarmScheduler.EXTRA_ALARM_TITLE) ?: "Toplantı Zamanı"
-                val body = intent.getStringExtra(AlarmScheduler.EXTRA_ALARM_BODY) ?: "Planlanmış toplantı hatırlatıcısı"
-                app.container.notificationHelper.showExactAlarmFiringNotification(title, body)
+                // Brief handoff WakeLock keeps the CPU awake across Doze/lock-screen until
+                // AlarmRingingService enters foreground and acquires its own timed WakeLock.
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                val handoffLock = try {
+                    pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ZamanNot:AlarmFireHandoff")?.apply {
+                        setReferenceCounted(false)
+                        acquire(10_000L)
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+
+                try {
+                    val alarmId = intent.getLongExtra(AlarmScheduler.EXTRA_ALARM_ID, -1L)
+                    val title = intent.getStringExtra(AlarmScheduler.EXTRA_ALARM_TITLE)
+                        ?.takeIf { it.isNotBlank() } ?: "ZamanNot Alarmı"
+                    val subtitle = intent.getStringExtra(AlarmScheduler.EXTRA_ALARM_SUBTITLE).orEmpty()
+                    val vibrate = intent.getBooleanExtra(AlarmScheduler.EXTRA_ALARM_VIBRATE, true)
+                    val snoozeMinutes = intent.getIntExtra(AlarmScheduler.EXTRA_ALARM_SNOOZE_MINUTES, 10)
+                        .coerceIn(1, 60)
+                    val sourceType = intent.getStringExtra(AlarmScheduler.EXTRA_ALARM_SOURCE_TYPE)
+                        ?: AlarmScheduler.SOURCE_MANUAL
+                    val sourceId = intent.getStringExtra(AlarmScheduler.EXTRA_ALARM_SOURCE_ID).orEmpty()
+
+                    AlarmRingingService.startRinging(
+                        context = context,
+                        alarmId = alarmId,
+                        title = title,
+                        subtitle = subtitle,
+                        vibrate = vibrate,
+                        snoozeMinutes = snoozeMinutes,
+                        sourceType = sourceType,
+                        sourceId = sourceId
+                    )
+
+                    if (alarmId > 0L) {
+                        val pendingResult = goAsync()
+                        CoroutineScope(Dispatchers.IO).launch {
+                            try {
+                                app.container.database.alarmDao().setEnabled(
+                                    id = alarmId,
+                                    enabled = false,
+                                    updatedAtMillis = System.currentTimeMillis()
+                                )
+                            } finally {
+                                pendingResult.finish()
+                            }
+                        }
+                    }
+                } finally {
+                    try {
+                        if (handoffLock?.isHeld == true) handoffLock.release()
+                    } catch (_: Exception) {
+                        // Ignore
+                    }
+                }
             }
         }
     }

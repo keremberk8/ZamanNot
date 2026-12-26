@@ -9,7 +9,7 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface TrackedGroupDao {
-    @Query("SELECT * FROM tracked_groups ORDER BY isTracked DESC, lastMessageTimeMillis DESC, displayName ASC")
+    @Query("SELECT * FROM tracked_groups ORDER BY isMuted ASC, isTracked DESC, lastMessageTimeMillis DESC, displayName ASC")
     fun observeAll(): Flow<List<TrackedGroupEntity>>
 
     @Query("SELECT * FROM tracked_groups WHERE groupKey = :groupKey LIMIT 1")
@@ -23,6 +23,12 @@ interface TrackedGroupDao {
 
     @Query("UPDATE tracked_groups SET isTracked = :tracked, enabledAtMillis = :enabledAtMillis WHERE groupKey = :groupKey")
     suspend fun setTracking(groupKey: String, tracked: Boolean, enabledAtMillis: Long)
+
+    @Query("UPDATE tracked_groups SET isMuted = :muted WHERE groupKey = :groupKey")
+    suspend fun setMuted(groupKey: String, muted: Boolean)
+
+    @Query("UPDATE tracked_groups SET isGroup = :isGroup WHERE groupKey = :groupKey")
+    suspend fun updateIsGroup(groupKey: String, isGroup: Boolean)
 
     @Query(
         "UPDATE tracked_groups SET displayName = :displayName, packageName = :packageName, " +
@@ -115,7 +121,7 @@ interface MeetingNoteDao {
 
 @Dao
 interface NotionTaskDao {
-    @Query("SELECT * FROM notion_tasks ORDER BY isRead ASC, discoveredAtMillis DESC, lastEditedTimeMillis DESC")
+    @Query("SELECT * FROM notion_tasks ORDER BY isCompleted ASC, isRead ASC, discoveredAtMillis DESC, lastEditedTimeMillis DESC")
     fun observeAll(): Flow<List<NotionTaskEntity>>
 
     @Query("SELECT * FROM notion_tasks WHERE pageId = :pageId LIMIT 1")
@@ -139,6 +145,71 @@ interface NotionTaskDao {
     @Query("UPDATE notion_tasks SET alarmSet = :alarmSet WHERE pageId = :pageId")
     suspend fun markAlarmSet(pageId: String, alarmSet: Boolean)
 
+    @Query("UPDATE notion_tasks SET isCompleted = :completed WHERE pageId = :pageId")
+    suspend fun setCompleted(pageId: String, completed: Boolean)
+
+    @Query("UPDATE notion_tasks SET deadlineReminderSent = 1 WHERE pageId = :pageId")
+    suspend fun markDeadlineReminderSent(pageId: String)
+
+    @Query(
+        "SELECT * FROM notion_tasks " +
+            "WHERE isCompleted = 0 AND deadlineReminderSent = 0 " +
+            "AND dueTimeMillis IS NOT NULL AND dueTimeMillis > :nowMillis AND dueTimeMillis <= :windowEndMillis " +
+            "ORDER BY dueTimeMillis ASC"
+    )
+    suspend fun getUpcomingDueUnreminded(nowMillis: Long, windowEndMillis: Long): List<NotionTaskEntity>
+
     @Query("DELETE FROM notion_tasks WHERE pageId = :pageId")
     suspend fun deleteById(pageId: String)
+}
+
+@Dao
+interface AlarmDao {
+    @Query("SELECT * FROM alarms ORDER BY isEnabled DESC, triggerTimeMillis ASC")
+    fun observeAll(): Flow<List<AlarmEntity>>
+
+    @Query("SELECT * FROM alarms WHERE isEnabled = 1 AND triggerTimeMillis > :nowMillis ORDER BY triggerTimeMillis ASC")
+    fun observeEnabledUpcoming(nowMillis: Long): Flow<List<AlarmEntity>>
+
+    @Query("SELECT * FROM alarms WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): AlarmEntity?
+
+    @Query("SELECT * FROM alarms WHERE isEnabled = 1 AND triggerTimeMillis > :nowMillis ORDER BY triggerTimeMillis ASC")
+    suspend fun getEnabledFuture(nowMillis: Long): List<AlarmEntity>
+
+    @Query("SELECT * FROM alarms WHERE sourceType = :sourceType AND sourceId = :sourceId ORDER BY id DESC LIMIT 1")
+    suspend fun getBySource(sourceType: String, sourceId: String): AlarmEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(alarm: AlarmEntity): Long
+
+    @Update
+    suspend fun update(alarm: AlarmEntity)
+
+    @Query("UPDATE alarms SET isEnabled = :enabled, updatedAtMillis = :updatedAtMillis WHERE id = :id")
+    suspend fun setEnabled(id: Long, enabled: Boolean, updatedAtMillis: Long)
+
+    @Query("DELETE FROM alarms WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM alarms WHERE sourceType = :sourceType AND sourceId = :sourceId")
+    suspend fun deleteBySource(sourceType: String, sourceId: String)
+}
+
+@Dao
+interface CalendarEventDao {
+    @Query("SELECT * FROM calendar_events ORDER BY startTimeMillis ASC")
+    fun observeAll(): Flow<List<CalendarEventEntity>>
+
+    @Query("SELECT * FROM calendar_events WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): CalendarEventEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(event: CalendarEventEntity): Long
+
+    @Update
+    suspend fun update(event: CalendarEventEntity)
+
+    @Query("DELETE FROM calendar_events WHERE id = :id")
+    suspend fun deleteById(id: Long)
 }

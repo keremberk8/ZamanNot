@@ -11,15 +11,18 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Assignment
-import androidx.compose.material.icons.filled.Groups
-import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.Today
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -40,13 +43,22 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.zamannot.app.domain.TurkishTextUtils
 import com.zamannot.app.service.NotificationHelper
-import com.zamannot.app.ui.GroupsScreen
+import com.zamannot.app.service.WhatsAppNotificationListenerService
+import com.zamannot.app.ui.CalendarScreen
 import com.zamannot.app.ui.MainViewModel
 import com.zamannot.app.ui.MeetingsScreen
 import com.zamannot.app.ui.NotionScreen
 import com.zamannot.app.ui.SettingsScreen
 import com.zamannot.app.ui.theme.ZamanNotTheme
+import com.zamannot.app.ui.theme.ZamanNotThemeTokens
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+private val HEADER_DATE_FMT = DateTimeFormatter.ofPattern("d MMMM EEEE", TurkishTextUtils.TR_LOCALE)
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MainViewModel by viewModels()
@@ -71,6 +83,9 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         viewModel.refreshPermissions()
+        if (WhatsAppNotificationListenerService.isNotificationAccessEnabled(this)) {
+            WhatsAppNotificationListenerService.requestRebindSafe(this)
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -93,18 +108,21 @@ private fun ZamanNotAppScaffold(
     externalTabRequest: Int,
     onConsumeTabRequest: () -> Unit
 ) {
+    val extended = ZamanNotThemeTokens.colors
     val settings by viewModel.settings.collectAsState()
     val meetings by viewModel.meetings.collectAsState()
     val notionTasks by viewModel.notionTasks.collectAsState()
     val unreadNotionCount by viewModel.unreadNotionCount.collectAsState()
     val groups by viewModel.groups.collectAsState()
+    val alarms by viewModel.alarms.collectAsState()
+    val calendarEvents by viewModel.calendarEvents.collectAsState()
     val permissions by viewModel.permissions.collectAsState()
     val isSyncingNotion by viewModel.isSyncingNotion.collectAsState()
-    val isTestingAi by viewModel.isTestingAi.collectAsState()
+    val isCheckingAi by viewModel.isCheckingAi.collectAsState()
     val notionUsers by viewModel.notionUsers.collectAsState()
-    val simulatorLog by viewModel.simulatorLog.collectAsState()
+    val notionConnectionReport by viewModel.notionConnectionReport.collectAsState()
 
-    var selectedTab by rememberSaveable { mutableIntStateOf(0) }
+    var selectedTab by rememberSaveable { mutableIntStateOf(NotificationHelper.TAB_MEETINGS) }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -129,66 +147,111 @@ private fun ZamanNotAppScaffold(
         }
     }
 
-    val topTitle = when (selectedTab) {
-        0 -> "ZamanNot · Toplantılar"
-        1 -> "ZamanNot · Notion"
-        2 -> "ZamanNot · Gruplar & Test"
-        else -> "ZamanNot · Ayarlar"
+    val todayFormatted = remember {
+        LocalDate.now(ZoneId.systemDefault())
+            .format(HEADER_DATE_FMT)
+            .replaceFirstChar { it.titlecase(TurkishTextUtils.TR_LOCALE) }
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
         topBar = {
-            TopAppBar(
-                title = { Text(topTitle, fontWeight = FontWeight.Bold) },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = MaterialTheme.colorScheme.surface
+            Column {
+                TopAppBar(
+                    title = {
+                        when (selectedTab) {
+                            NotificationHelper.TAB_MEETINGS -> Column {
+                                Text(
+                                    text = "ZamanNot",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = todayFormatted,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            NotificationHelper.TAB_CALENDAR -> Text(
+                                text = "Takvim",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            NotificationHelper.TAB_NOTION -> Text(
+                                text = "Notion",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                            else -> Text(
+                                text = "Ayarlar",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.surface
+                    )
                 )
-            )
+                HorizontalDivider(color = extended.subtleBorder)
+            }
         },
         snackbarHost = { SnackbarHost(snackbarHostState) },
         bottomBar = {
-            NavigationBar {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Default.Schedule, contentDescription = null) },
-                    label = { Text("Toplantılar") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = {
-                        BadgedBox(
-                            badge = {
-                                if (unreadNotionCount > 0) {
-                                    Badge { Text(unreadNotionCount.coerceAtMost(99).toString()) }
+            Column {
+                HorizontalDivider(color = extended.subtleBorder)
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    tonalElevation = 0.dp
+                ) {
+                    NavigationBarItem(
+                        selected = selectedTab == NotificationHelper.TAB_MEETINGS,
+                        onClick = { selectedTab = NotificationHelper.TAB_MEETINGS },
+                        icon = { Icon(Icons.Filled.Today, contentDescription = null) },
+                        label = { Text("Bugün") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == NotificationHelper.TAB_CALENDAR,
+                        onClick = { selectedTab = NotificationHelper.TAB_CALENDAR },
+                        icon = { Icon(Icons.Filled.CalendarMonth, contentDescription = null) },
+                        label = { Text("Takvim") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == NotificationHelper.TAB_NOTION,
+                        onClick = { selectedTab = NotificationHelper.TAB_NOTION },
+                        icon = {
+                            BadgedBox(
+                                badge = {
+                                    if (unreadNotionCount > 0) {
+                                        Badge { Text(unreadNotionCount.coerceAtMost(99).toString()) }
+                                    }
                                 }
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Assignment, contentDescription = null)
                             }
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Assignment, contentDescription = null)
-                        }
-                    },
-                    label = { Text("Notion") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = { Icon(Icons.Default.Groups, contentDescription = null) },
-                    label = { Text("Gruplar") }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
-                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    label = { Text("Ayarlar") }
-                )
+                        },
+                        label = { Text("Notion") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == NotificationHelper.TAB_SETTINGS,
+                        onClick = { selectedTab = NotificationHelper.TAB_SETTINGS },
+                        icon = { Icon(Icons.Filled.Settings, contentDescription = null) },
+                        label = { Text("Ayarlar") }
+                    )
+                }
             }
         }
     ) { innerPadding ->
-        Box(modifier = Modifier.padding(innerPadding)) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
             when (selectedTab) {
-                0 -> MeetingsScreen(
+                NotificationHelper.TAB_MEETINGS -> MeetingsScreen(
                     meetings = meetings,
+                    alarms = alarms,
+                    notionTasks = notionTasks,
                     settings = settings,
                     permissions = permissions,
                     decodeCandidates = viewModel::decodeStringList,
@@ -196,9 +259,30 @@ private fun ZamanNotAppScaffold(
                     onUpdateNote = viewModel::updateMeetingNoteText,
                     onManualConfirm = viewModel::manuallyConfirmDiscussingMeeting,
                     onDeleteMeeting = viewModel::deleteMeeting,
-                    onOpenGroupsTab = { selectedTab = 2 }
+                    onAddManualAlarm = viewModel::addManualAlarm,
+                    onToggleAlarm = viewModel::toggleAlarm,
+                    onDeleteAlarm = viewModel::deleteAlarm,
+                    onSetNotionTaskAlarm = viewModel::setNotionTaskAlarm,
+                    onOpenSettingsTab = { selectedTab = NotificationHelper.TAB_SETTINGS },
+                    onOpenCalendarTab = { selectedTab = NotificationHelper.TAB_CALENDAR }
                 )
-                1 -> NotionScreen(
+
+                NotificationHelper.TAB_CALENDAR -> CalendarScreen(
+                    meetings = meetings,
+                    notionTasks = notionTasks,
+                    calendarEvents = calendarEvents,
+                    alarms = alarms,
+                    defaultLeadMinutes = settings.defaultAlarmLeadMinutes,
+                    onAddPersonalEvent = viewModel::addPersonalCalendarEvent,
+                    onDeletePersonalEvent = viewModel::deletePersonalCalendarEvent,
+                    onSetMeetingAlarm = viewModel::setMeetingAlarm,
+                    onSetNotionAlarm = viewModel::setNotionTaskAlarm,
+                    onToggleNotionCompleted = viewModel::toggleNotionTaskCompleted,
+                    onToggleAlarmEnabled = viewModel::toggleAlarm,
+                    onDeleteAlarm = viewModel::deleteAlarm
+                )
+
+                NotificationHelper.TAB_NOTION -> NotionScreen(
                     tasks = notionTasks,
                     settings = settings,
                     isSyncing = isSyncingNotion,
@@ -206,42 +290,42 @@ private fun ZamanNotAppScaffold(
                     onSyncNow = viewModel::syncNotionNow,
                     onMarkRead = viewModel::markNotionTaskRead,
                     onMarkAllRead = viewModel::markAllNotionRead,
+                    onToggleCompleted = viewModel::toggleNotionTaskCompleted,
                     onSetTaskAlarm = viewModel::setNotionTaskAlarm,
-                    onOpenSettingsTab = { selectedTab = 3 }
+                    onOpenSettingsTab = { selectedTab = NotificationHelper.TAB_SETTINGS }
                 )
-                2 -> GroupsScreen(
-                    groups = groups,
-                    simulatorLog = simulatorLog,
-                    onToggleGroup = viewModel::toggleGroupTracking,
-                    onAddGroup = viewModel::addGroupManually,
-                    onDeleteGroup = viewModel::deleteGroup,
-                    onSendSimulated = viewModel::sendSimulatedMessage,
-                    onRunScenarioDiscussConfirm = viewModel::runScenarioDiscussionThenConfirm,
-                    onRunScenarioPastRejected = viewModel::runScenarioPastMeetingRejected,
-                    onRunScenarioReschedule = viewModel::runScenarioReschedule,
-                    onRunScenarioCancel = viewModel::runScenarioCancel,
-                    onClearSimulatorLog = viewModel::clearSimulatorLog
-                )
+
                 else -> SettingsScreen(
                     settings = settings,
                     permissions = permissions,
+                    groups = groups,
                     notionUsers = notionUsers,
+                    notionConnectionReport = notionConnectionReport,
                     isSyncingNotion = isSyncingNotion,
-                    isTestingAi = isTestingAi,
+                    isCheckingAi = isCheckingAi,
                     onRequestPostNotificationPermission = {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
                     },
+                    onSetWhatsAppTrackAll = viewModel::setWhatsAppTrackAll,
+                    onToggleGroupTracking = viewModel::toggleGroupTracking,
+                    onToggleGroupMuted = viewModel::toggleGroupMuted,
+                    onAddChatManually = viewModel::addChatManually,
+                    onDeleteGroup = viewModel::deleteGroup,
+                    onAddWhatsAppKeyword = viewModel::addWhatsAppKeyword,
+                    onRemoveWhatsAppKeyword = viewModel::removeWhatsAppKeyword,
+                    onResetWhatsAppKeywords = viewModel::resetWhatsAppKeywords,
                     onSaveNotionToken = viewModel::saveNotionToken,
-                    onTestNotionAndFetchUsers = viewModel::testNotionAndFetchUsers,
+                    onFetchNotionUsers = viewModel::fetchNotionUsers,
                     onSelectNotionUser = viewModel::selectNotionUser,
-                    onAddKeyword = viewModel::addInterestKeyword,
-                    onRemoveKeyword = viewModel::removeInterestKeyword,
+                    onAddNotionKeyword = viewModel::addInterestKeyword,
+                    onRemoveNotionKeyword = viewModel::removeInterestKeyword,
                     onSetNotionNotifyAll = viewModel::setNotionNotifyAll,
+                    onSetNotionDeadlineReminderMinutes = viewModel::setNotionDeadlineReminderMinutes,
                     onSetNotionInterval = viewModel::setNotionSyncInterval,
                     onSaveGemini = viewModel::saveGeminiSettings,
-                    onTestGemini = viewModel::testGeminiConnection,
+                    onVerifyGeminiConnection = viewModel::verifyGeminiConnection,
                     onSetDefaultLeadMinutes = viewModel::setDefaultAlarmLeadMinutes,
                     onToggleForegroundMonitoring = viewModel::toggleForegroundMonitoring
                 )

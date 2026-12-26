@@ -1,10 +1,8 @@
 package com.zamannot.app.service
 
 import android.content.Context
-import androidx.work.Constraints
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
-import androidx.work.NetworkType
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
@@ -21,6 +19,7 @@ class NotionSyncWorker(
         val now = System.currentTimeMillis()
         app.container.database.meetingNoteDao().expirePastMeetings(now, now - 15 * 60_000L)
         app.container.notionSyncRepository.syncNow()
+        app.container.notionSyncRepository.checkDeadlineReminders(now)
         return Result.success()
     }
 
@@ -28,11 +27,7 @@ class NotionSyncWorker(
         private const val UNIQUE_WORK_NAME = "zamannot_periodic_notion_sync"
 
         fun schedulePeriodic(context: Context) {
-            val constraints = Constraints.Builder()
-                .setRequiredNetworkType(NetworkType.CONNECTED)
-                .build()
             val request = PeriodicWorkRequestBuilder<NotionSyncWorker>(15, TimeUnit.MINUTES)
-                .setConstraints(constraints)
                 .build()
             WorkManager.getInstance(context).enqueueUniquePeriodicWork(
                 UNIQUE_WORK_NAME,

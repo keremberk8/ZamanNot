@@ -10,9 +10,11 @@ import androidx.room.RoomDatabase
         TrackedGroupEntity::class,
         ChatMessageEntity::class,
         MeetingNoteEntity::class,
-        NotionTaskEntity::class
+        NotionTaskEntity::class,
+        AlarmEntity::class,
+        CalendarEventEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class ZamanNotDatabase : RoomDatabase() {
@@ -20,6 +22,8 @@ abstract class ZamanNotDatabase : RoomDatabase() {
     abstract fun chatMessageDao(): ChatMessageDao
     abstract fun meetingNoteDao(): MeetingNoteDao
     abstract fun notionTaskDao(): NotionTaskDao
+    abstract fun alarmDao(): AlarmDao
+    abstract fun calendarEventDao(): CalendarEventDao
 
     companion object {
         @Volatile

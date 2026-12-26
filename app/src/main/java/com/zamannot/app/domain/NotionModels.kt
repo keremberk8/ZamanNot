@@ -27,10 +27,17 @@ data class NotionCandidateTask(
 
 data class NotionMatchResult(
     val matchType: String,
-    val matchReason: String
+    val matchReason: String,
+    val isPriority: Boolean = matchType != "ALL"
 )
 
 object NotionRelevanceMatcher {
+    private val PRIORITY_MATCH_TYPES = setOf("ASSIGNED", "MENTIONED", "KEYWORD", "AI_SEMANTIC")
+
+    fun isPriorityMatchType(matchType: String): Boolean {
+        return matchType.trim().uppercase(TurkishTextUtils.TR_LOCALE) in PRIORITY_MATCH_TYPES
+    }
+
     fun match(
         task: NotionCandidateTask,
         userId: String,
@@ -45,10 +52,10 @@ object NotionRelevanceMatcher {
 
         // 1. Direct assignee match (by Notion user ID, email, or name)
         if (trimmedUserId.isNotEmpty() && task.assigneeIds.any { it == trimmedUserId }) {
-            return NotionMatchResult("ASSIGNED", "Sana atandı")
+            return NotionMatchResult(matchType = "ASSIGNED", matchReason = "Sana atandı", isPriority = true)
         }
         if (trimmedEmail.isNotEmpty() && task.assigneeEmails.any { it.lowercase(TurkishTextUtils.TR_LOCALE) == trimmedEmail }) {
-            return NotionMatchResult("ASSIGNED", "Sana atandı")
+            return NotionMatchResult(matchType = "ASSIGNED", matchReason = "Sana atandı", isPriority = true)
         }
         if (trimmedUserName.isNotEmpty()) {
             val foldedTargetName = TurkishTextUtils.asciiFoldTr(trimmedUserName)
@@ -57,13 +64,13 @@ object NotionRelevanceMatcher {
                 foldedName.isNotEmpty() && (foldedName == foldedTargetName || foldedName.contains(foldedTargetName) || foldedTargetName.contains(foldedName))
             }
             if (assignedByName) {
-                return NotionMatchResult("ASSIGNED", "Sana atandı")
+                return NotionMatchResult(matchType = "ASSIGNED", matchReason = "Sana atandı", isPriority = true)
             }
         }
 
         // 2. Direct mention match (by user mention ID or @name / full name in title/snippet)
         if (trimmedUserId.isNotEmpty() && task.mentionUserIds.any { it == trimmedUserId }) {
-            return NotionMatchResult("MENTIONED", "Senden bahsedildi")
+            return NotionMatchResult(matchType = "MENTIONED", matchReason = "Senden bahsedildi", isPriority = true)
         }
         val combinedText = listOf(
             task.title,
@@ -75,7 +82,7 @@ object NotionRelevanceMatcher {
 
         if (trimmedUserName.isNotEmpty() && trimmedUserName.length >= 3) {
             if (TurkishTextUtils.matchesKeywordSmart(task.title + " " + task.descriptionSnippet, trimmedUserName)) {
-                return NotionMatchResult("MENTIONED", "Görevde adın geçiyor")
+                return NotionMatchResult(matchType = "MENTIONED", matchReason = "Senden bahsedildi", isPriority = true)
             }
         }
 
@@ -84,13 +91,17 @@ object NotionRelevanceMatcher {
             val kw = keyword.trim()
             if (kw.isEmpty()) continue
             if (TurkishTextUtils.matchesKeywordSmart(combinedText, kw)) {
-                return NotionMatchResult("KEYWORD", "İlgi alanı: $kw")
+                return NotionMatchResult(matchType = "KEYWORD", matchReason = "İlgi alanı: $kw", isPriority = true)
             }
         }
 
-        // 4. Optional notify-all fallback
+        // 4. Optional general workspace notification fallback
         if (notifyAll) {
-            return NotionMatchResult("ALL", "Yeni görev (${task.databaseTitle.ifBlank { "Notion" }})")
+            return NotionMatchResult(
+                matchType = "ALL",
+                matchReason = "Genel Notion bildirimi",
+                isPriority = false
+            )
         }
 
         return null

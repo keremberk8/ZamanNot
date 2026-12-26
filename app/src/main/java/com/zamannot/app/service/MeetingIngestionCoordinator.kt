@@ -34,8 +34,9 @@ class MeetingIngestionCoordinator(
     private val appPreferences: AppPreferences,
     private val hybridAnalyzer: HybridMeetingAnalyzer,
     private val notificationHelper: NotificationHelper,
+    private val onCancelMeetingAlarm: suspend (Long) -> Unit = {},
     private val json: Json = Json { ignoreUnknownKeys = true },
-    private val zoneId: ZoneId = ZoneId.of("Europe/Istanbul")
+    private val zoneId: ZoneId = ZoneId.systemDefault()
 ) {
     private val ingestionMutex = Mutex()
     private val timeFormatter = DateTimeFormatter.ofPattern("HH:mm", TurkishTextUtils.TR_LOCALE)
@@ -43,21 +44,28 @@ class MeetingIngestionCoordinator(
 
     suspend fun ingestMessage(
         message: ParsedWhatsAppMessage,
-        isSimulated: Boolean = false,
         nowMillis: Long = System.currentTimeMillis()
     ): IngestionResult = ingestionMutex.withLock {
-        // 1. Auto-discover group (off by default unless user enabled it)
+        val preview = if (message.isGroup && message.senderName.isNotBlank()) {
+            "${message.senderName}: ${message.messageText.take(80)}"
+        } else {
+            message.messageText.take(80)
+        }
+
+        // 1. Auto-discover WhatsApp group or individual contact and keep metadata fresh
         var group = trackedGroupDao.getByKey(message.groupKey)
         if (group == null) {
             group = TrackedGroupEntity(
                 groupKey = message.groupKey,
                 displayName = message.groupDisplayName,
                 packageName = message.packageName,
-                isTracked = isSimulated,
-                enabledAtMillis = if (isSimulated) nowMillis - 5_000L else 0L,
-                lastMessagePreview = "${message.senderName}: ${message.messageText.take(80)}",
+                isTracked = false,
+                enabledAtMillis = 0L,
+                lastMessagePreview = preview,
                 lastMessageTimeMillis = message.timestampMillis,
-                messageCount = 1
+                messageCount = 1,
+                isGroup = message.isGroup,
+                isMuted = false
             )
             trackedGroupDao.upsert(group)
         } else {
@@ -65,18 +73,43 @@ class MeetingIngestionCoordinator(
                 groupKey = group.groupKey,
                 displayName = message.groupDisplayName,
                 packageName = message.packageName,
-                preview = "${message.senderName}: ${message.messageText.take(80)}",
+                preview = preview,
                 timeMillis = message.timestampMillis
+            )
+            if (group.isGroup != message.isGroup) {
+                trackedGroupDao.updateIsGroup(group.groupKey, message.isGroup)
+                group = group.copy(isGroup = message.isGroup)
+            }
+            group = group.copy(
+                displayName = message.groupDisplayName,
+                packageName = message.packageName,
+                lastMessagePreview = preview,
+                lastMessageTimeMillis = message.timestampMillis
             )
         }
 
-        // 2. Skip analysis for untracked groups
-        if (!group.isTracked) {
-            return@withLock IngestionResult("Grup takip listesinde değil (keşfedildi).")
+        // 2. Evaluate tracking mode: Global (all except muted) vs Selected (tracked && !muted)
+        val settings = appPreferences.getSettings()
+        if (group.isMuted) {
+            return@withLock IngestionResult("Sohbet sessize alındı, atlandı.")
         }
 
-        // 3. Skip old messages before tracking was enabled on this group
-        if (!isSimulated && !WhatsAppNotificationParser.isAllowedTimestamp(message.timestampMillis, group.enabledAtMillis)) {
+        val effectiveEnabledAtMillis = if (settings.whatsAppTrackAll) {
+            val globalEnabledAt = if (settings.whatsAppGlobalEnabledAtMillis > 0L) {
+                settings.whatsAppGlobalEnabledAtMillis
+            } else {
+                appPreferences.ensureGlobalEnabledTimestamp(nowMillis)
+            }
+            maxOf(group.enabledAtMillis, globalEnabledAt)
+        } else {
+            if (!group.isTracked) {
+                return@withLock IngestionResult("Sohbet takip listesinde değil (keşfedildi).")
+            }
+            group.enabledAtMillis
+        }
+
+        // 3. Strictly skip stale messages sent before tracking/install began
+        if (!WhatsAppNotificationParser.isAllowedTimestamp(message.timestampMillis, effectiveEnabledAtMillis)) {
             return@withLock IngestionResult("Eski mesaj atlandı.")
         }
 
@@ -89,17 +122,19 @@ class MeetingIngestionCoordinator(
                 senderName = message.senderName,
                 messageText = message.messageText,
                 timestampMillis = message.timestampMillis,
-                receivedAtMillis = nowMillis,
-                isSimulated = isSimulated
+                receivedAtMillis = nowMillis
             )
         )
-        if (insertId == -1L && !isSimulated) {
+        if (insertId == -1L) {
             return@withLock IngestionResult("Yinelenen mesaj atlandı.")
         }
 
         // 5. Maintenance: prune chat messages older than 12 hours & expire past meetings
         chatMessageDao.pruneOldMessages(nowMillis - 12 * 3600_000L)
-        meetingNoteDao.expirePastMeetings(nowMillis = nowMillis, expireThresholdMillis = nowMillis - 15 * 60_000L)
+        meetingNoteDao.expirePastMeetings(
+            nowMillis = nowMillis,
+            expireThresholdMillis = nowMillis - 15 * 60_000L
+        )
 
         // 6. Load recent conversation window & active meeting context
         val recentEntities = chatMessageDao.getRecentMessages(message.groupKey, limit = 18)
@@ -123,19 +158,19 @@ class MeetingIngestionCoordinator(
             )
         }
 
-        // 7. Run hybrid online Gemini AI / offline Turkish NLP analyzer
-        val settings = appPreferences.getSettings()
+        // 7. Run offline-first Turkish NLP (with optional online Gemini AI when configured)
         val analysis = hybridAnalyzer.analyze(
-            aiEnabled = settings.aiEnabled,
+            aiEnabled = settings.isAiActive,
             geminiApiKey = settings.geminiApiKey,
             geminiModel = settings.geminiModel,
             groupDisplayName = message.groupDisplayName,
             messages = analyzerMessages,
             activeMeeting = activeContext,
-            nowMillis = nowMillis
-        ) ?: return@withLock IngestionResult("Toplantı saati tespit edilmedi (normal sohbet veya geçmiş mesaj).")
+            nowMillis = nowMillis,
+            customKeywords = settings.whatsAppKeywords
+        ) ?: return@withLock IngestionResult("Toplantı saati tespit edilmedi.")
 
-        // 8. Persist state transition
+        // 8. Persist state transition (never sets alarms automatically — prompts user instead)
         val savedNote = applyAnalysisResult(
             group = group,
             activeEntity = activeEntity,
@@ -188,7 +223,6 @@ class MeetingIngestionCoordinator(
                     meetingNoteDao.update(updated)
                     updated
                 } else {
-                    // Don't downgrade an already confirmed meeting back to discussing unless rescheduled
                     val newEntity = MeetingNoteEntity(
                         groupKey = group.groupKey,
                         groupDisplayName = group.displayName,
@@ -246,6 +280,9 @@ class MeetingIngestionCoordinator(
                     (result.isReschedule || activeEntity.meetingTimeMillis != confirmedMillis)
                 ) {
                     val timeChanged = activeEntity.meetingTimeMillis != confirmedMillis
+                    if (timeChanged && activeEntity.alarmSet) {
+                        onCancelMeetingAlarm(activeEntity.id)
+                    }
                     persisted = activeEntity.copy(
                         title = result.title,
                         candidateTimesJson = candidatesJson,
@@ -308,6 +345,9 @@ class MeetingIngestionCoordinator(
             MeetingStatus.CANCELLED -> {
                 if (activeEntity == null) return null
                 val wasAlarmSet = activeEntity.alarmSet
+                if (wasAlarmSet) {
+                    onCancelMeetingAlarm(activeEntity.id)
+                }
                 val updated = activeEntity.copy(
                     status = MeetingStatus.CANCELLED.name,
                     noteText = result.noteSummary,
@@ -316,6 +356,7 @@ class MeetingIngestionCoordinator(
                     sourceMessageTimeMillis = result.sourceMessageTimeMillis,
                     discussionTrailJson = trailJson,
                     alarmSet = false,
+                    alarmTimeMillis = null,
                     updatedAtMillis = nowMillis
                 )
                 meetingNoteDao.update(updated)

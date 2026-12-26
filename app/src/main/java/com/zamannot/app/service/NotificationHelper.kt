@@ -22,17 +22,24 @@ class NotificationHelper(private val context: Context) {
     companion object {
         const val CHANNEL_MEETING_CONFIRMED = "channel_meeting_confirmed"
         const val CHANNEL_NOTION_TASKS = "channel_notion_tasks"
+        const val CHANNEL_NOTION_DEADLINE = "channel_notion_deadline"
         const val CHANNEL_EXACT_ALARM = "channel_exact_alarm"
+        const val CHANNEL_ALARM_RINGING = "channel_alarm_ringing"
         const val CHANNEL_MONITORING = "channel_monitoring_service"
 
         const val EXTRA_OPEN_TAB = "extra_open_tab"
         const val TAB_MEETINGS = 0
-        const val TAB_NOTION = 1
+        const val TAB_CALENDAR = 1
+        const val TAB_NOTION = 2
+        const val TAB_SETTINGS = 3
 
         const val ACTION_SET_MEETING_ALARM = "com.zamannot.app.ACTION_SET_MEETING_ALARM"
+        const val ACTION_SET_NOTION_ALARM = "com.zamannot.app.ACTION_SET_NOTION_ALARM"
         const val EXTRA_LEAD_MINUTES = "extra_lead_minutes"
         const val EXTRA_NOTIFICATION_ID = "extra_notification_id"
+
         const val MONITORING_NOTIFICATION_ID = 9001
+        const val ALARM_RINGING_NOTIFICATION_ID = 9501
     }
 
     init {
@@ -60,6 +67,15 @@ class NotificationHelper(private val context: Context) {
             enableVibration(true)
         }
 
+        val notionDeadlineChannel = NotificationChannel(
+            CHANNEL_NOTION_DEADLINE,
+            context.getString(R.string.channel_notion_deadline_name),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = context.getString(R.string.channel_notion_deadline_desc)
+            enableVibration(true)
+        }
+
         val alarmSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
             ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
         val alarmAttrs = AudioAttributes.Builder()
@@ -77,6 +93,20 @@ class NotificationHelper(private val context: Context) {
             setSound(alarmSound, alarmAttrs)
         }
 
+        // AlarmRingingService plays looping USAGE_ALARM audio + vibration directly,
+        // so this channel stays silent while still delivering full-screen high-importance alerts.
+        val alarmRingingChannel = NotificationChannel(
+            CHANNEL_ALARM_RINGING,
+            context.getString(R.string.channel_alarm_ringing_name),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = context.getString(R.string.channel_alarm_ringing_desc)
+            setSound(null, null)
+            enableVibration(false)
+            lockscreenVisibility = Notification.VISIBILITY_PUBLIC
+            setBypassDnd(true)
+        }
+
         val monitoringChannel = NotificationChannel(
             CHANNEL_MONITORING,
             context.getString(R.string.channel_monitoring_name),
@@ -87,7 +117,14 @@ class NotificationHelper(private val context: Context) {
         }
 
         manager.createNotificationChannels(
-            listOf(meetingChannel, notionChannel, exactAlarmChannel, monitoringChannel)
+            listOf(
+                meetingChannel,
+                notionChannel,
+                notionDeadlineChannel,
+                exactAlarmChannel,
+                alarmRingingChannel,
+                monitoringChannel
+            )
         )
     }
 
@@ -145,13 +182,13 @@ class NotificationHelper(private val context: Context) {
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(title)
             .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText("$body\n\nAlarm kurmak ister misin?"))
+            .setStyle(NotificationCompat.BigTextStyle().bigText("$body\n\nZamanNot alarmı kurmak ister misin?"))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_EVENT)
             .setContentIntent(openPending)
             .setAutoCancel(true)
             .addAction(0, "Alarm Kur", alarmNowPending)
-            .addAction(0, "15 dk Önce Kur", alarm15Pending)
+            .addAction(0, "15 dk Önce", alarm15Pending)
             .build()
 
         notifySafe(notificationId, notification)
@@ -181,7 +218,10 @@ class NotificationHelper(private val context: Context) {
         notifySafe(notificationId, notification)
     }
 
-    fun showNotionTaskNotification(task: NotionTaskEntity) {
+    fun showNotionTaskNotification(
+        task: NotionTaskEntity,
+        isPriority: Boolean = task.matchType != "ALL"
+    ) {
         val notificationId = 5000 + (task.pageId.hashCode() and 0x0FFF)
         val openAppIntent = Intent(context, MainActivity::class.java).apply {
             putExtra(EXTRA_OPEN_TAB, TAB_NOTION)
@@ -194,19 +234,53 @@ class NotificationHelper(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val heading = if (isPriority) {
+            "Öncelikli Notion Görevi (${task.databaseTitle})"
+        } else {
+            "Yeni Notion Görevi (${task.databaseTitle})"
+        }
+        val reasonLine = task.matchReason.ifBlank {
+            if (isPriority) "Öncelikli eşleşme" else "Genel Notion bildirimi"
+        }
+
         val builder = NotificationCompat.Builder(context, CHANNEL_NOTION_TASKS)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("Yeni Notion Görevi (${task.databaseTitle})")
-            .setContentText("${task.title} · ${task.matchReason}")
+            .setContentTitle(heading)
+            .setContentText("${task.title} · $reasonLine")
             .setStyle(
-                NotificationCompat.BigTextStyle()
-                    .bigText("${task.title}\n${task.matchReason}" +
-                        if (task.descriptionSnippet.isNotBlank()) "\n${task.descriptionSnippet}" else "")
+                NotificationCompat.BigTextStyle().bigText(
+                    buildString {
+                        append(task.title)
+                        append("\n")
+                        append(reasonLine)
+                        if (task.descriptionSnippet.isNotBlank()) {
+                            append("\n")
+                            append(task.descriptionSnippet)
+                        }
+                    }
+                )
             )
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setContentIntent(openAppPending)
             .setAutoCancel(true)
+
+        val dueMillis = task.dueTimeMillis
+        if (dueMillis != null && dueMillis > System.currentTimeMillis()) {
+            val alarmIntent = Intent(context, AlarmActionReceiver::class.java).apply {
+                action = ACTION_SET_NOTION_ALARM
+                putExtra(AlarmScheduler.EXTRA_NOTION_PAGE_ID, task.pageId)
+                putExtra(EXTRA_LEAD_MINUTES, 15)
+                putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+            }
+            val alarmPending = PendingIntent.getBroadcast(
+                context,
+                notificationId * 10 + 2,
+                alarmIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(0, "15 dk Önce Alarm", alarmPending)
+        }
 
         if (task.notionUrl.isNotBlank()) {
             val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(task.notionUrl))
@@ -222,35 +296,150 @@ class NotificationHelper(private val context: Context) {
         notifySafe(notificationId, builder.build())
     }
 
-    fun showExactAlarmFiringNotification(title: String, body: String) {
-        val notificationId = 7000 + (title.hashCode() and 0x0FFF)
-        val openIntent = Intent(context, MainActivity::class.java).apply {
-            putExtra(EXTRA_OPEN_TAB, TAB_MEETINGS)
+    fun showNotionDeadlineReminderNotification(
+        task: NotionTaskEntity,
+        countdownText: String
+    ) {
+        val notificationId = 6000 + (task.pageId.hashCode() and 0x0FFF)
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            putExtra(EXTRA_OPEN_TAB, TAB_NOTION)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
-        val openPending = PendingIntent.getActivity(
+        val openAppPending = PendingIntent.getActivity(
             context,
             notificationId,
-            openIntent,
+            openAppIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_EXACT_ALARM)
+        val summary = "$countdownText: ${task.title}"
+        val detail = buildString {
+            append(countdownText)
+            append("\n")
+            append(task.title)
+            if (task.databaseTitle.isNotBlank()) {
+                append(" (")
+                append(task.databaseTitle)
+                append(")")
+            }
+            if (task.matchReason.isNotBlank()) {
+                append("\n")
+                append(task.matchReason)
+            }
+        }
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_NOTION_DEADLINE)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("⏰ $title")
-            .setContentText(body)
+            .setContentTitle("Yaklaşan Notion Bitişi")
+            .setContentText(summary)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_REMINDER)
+            .setContentIntent(openAppPending)
+            .setAutoCancel(true)
+
+        val dueMillis = task.dueTimeMillis
+        if (dueMillis != null && dueMillis > System.currentTimeMillis()) {
+            val alarmIntent = Intent(context, AlarmActionReceiver::class.java).apply {
+                action = ACTION_SET_NOTION_ALARM
+                putExtra(AlarmScheduler.EXTRA_NOTION_PAGE_ID, task.pageId)
+                putExtra(EXTRA_LEAD_MINUTES, 15)
+                putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+            }
+            val alarmPending = PendingIntent.getBroadcast(
+                context,
+                notificationId * 10 + 1,
+                alarmIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(0, "Alarm Kur", alarmPending)
+        }
+
+        if (task.notionUrl.isNotBlank()) {
+            val viewIntent = Intent(Intent.ACTION_VIEW, Uri.parse(task.notionUrl))
+            val viewPending = PendingIntent.getActivity(
+                context,
+                notificationId * 10 + 2,
+                viewIntent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            builder.addAction(0, "Notion'da Aç", viewPending)
+        }
+
+        notifySafe(notificationId, builder.build())
+    }
+
+    fun buildRingingAlarmNotification(
+        alarmId: Long,
+        title: String,
+        subtitle: String,
+        vibrate: Boolean,
+        snoozeMinutes: Int,
+        sourceType: String = AlarmScheduler.SOURCE_MANUAL,
+        sourceId: String = ""
+    ): Notification {
+        val fullScreenIntent = AlarmRingingActivity.createIntent(
+            context = context,
+            alarmId = alarmId,
+            title = title,
+            subtitle = subtitle,
+            vibrate = vibrate,
+            snoozeMinutes = snoozeMinutes,
+            sourceType = sourceType,
+            sourceId = sourceId
+        )
+        val fullScreenPending = PendingIntent.getActivity(
+            context,
+            ALARM_RINGING_NOTIFICATION_ID,
+            fullScreenIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val dismissIntent = AlarmRingingService.createDismissIntent(context, alarmId)
+        val dismissPending = PendingIntent.getService(
+            context,
+            ALARM_RINGING_NOTIFICATION_ID + 1,
+            dismissIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val snoozeIntent = AlarmRingingService.createSnoozeIntent(
+            context = context,
+            alarmId = alarmId,
+            title = title,
+            subtitle = subtitle,
+            vibrate = vibrate,
+            snoozeMinutes = snoozeMinutes,
+            sourceType = sourceType,
+            sourceId = sourceId
+        )
+        val snoozePending = PendingIntent.getService(
+            context,
+            ALARM_RINGING_NOTIFICATION_ID + 2,
+            snoozeIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        return NotificationCompat.Builder(context, CHANNEL_ALARM_RINGING)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(title)
+            .setContentText(subtitle.ifBlank { "ZamanNot alarmı çalıyor" })
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
-            .setContentIntent(openPending)
-            .setAutoCancel(true)
-            .setFullScreenIntent(openPending, true)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setOngoing(true)
+            .setAutoCancel(false)
+            .setSilent(true)
+            .setContentIntent(fullScreenPending)
+            .setFullScreenIntent(fullScreenPending, true)
+            .addAction(0, "Alarmı Kapat", dismissPending)
+            .addAction(0, "$snoozeMinutes dk Ertele", snoozePending)
             .build()
-
-        notifySafe(notificationId, notification)
     }
 
     fun buildMonitoringNotification(intervalMinutes: Int): Notification {
         val openIntent = Intent(context, MainActivity::class.java).apply {
+            putExtra(EXTRA_OPEN_TAB, TAB_MEETINGS)
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
         val openPending = PendingIntent.getActivity(
