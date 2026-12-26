@@ -34,15 +34,39 @@ if (!BRIDGE_TOKEN) {
 const logger = pino({ level: process.env.LOG_LEVEL || "warn" });
 const groupNameMap = new Map();
 const messageBuffer = [];
-let latestSeq = 0;
+// Starting from the clock keeps seq increasing across restarts, so the app's saved cursor stays valid
+let latestSeq = startedAtMillis;
 let socket = null;
 let isConnected = false;
 let connectedUser = "";
 
+// Messages that arrive while the bridge is down are delivered on reconnect; accept them back to the
+// last time we were running (at most 48 h) instead of dropping everything before this start.
+const lastSeenFile = path.join(DATA_DIR, "last-seen.txt");
+const lastSeenMillis = fs.existsSync(lastSeenFile) ? Number(fs.readFileSync(lastSeenFile, "utf8")) || 0 : 0;
+const acceptSinceMillis = lastSeenMillis > 0
+  ? Math.min(startedAtMillis, Math.max(lastSeenMillis, startedAtMillis - 48 * 3600_000))
+  : startedAtMillis;
+
+setInterval(() => {
+  if (!isConnected) return;
+  try {
+    fs.writeFileSync(lastSeenFile, String(Date.now()));
+  } catch (err) {
+    console.error("[ZamanNot Bridge] last-seen yazılamadı:", err?.message);
+  }
+}, 30_000).unref();
+
 function pushMappedMessage(waMsg) {
+  // Remember contact names so our own replies land in the same chat as theirs
+  const chatId = waMsg?.key?.remoteJid || "";
+  const pushName = waMsg?.pushName?.trim();
+  if (pushName && !waMsg.key.fromMe && !chatId.endsWith("@g.us") && !groupNameMap.has(chatId)) {
+    groupNameMap.set(chatId, pushName);
+  }
   const mapped = mapBaileysMessage(waMsg, {
     seq: latestSeq + 1,
-    startedAtMillis,
+    startedAtMillis: acceptSinceMillis,
     groupNameMap
   });
   if (!mapped) return;
@@ -92,6 +116,12 @@ async function connectWhatsApp() {
   sock.ev.on("groups.update", (updates) => {
     for (const g of updates || []) {
       if (g?.id && g?.subject) groupNameMap.set(g.id, g.subject);
+    }
+  });
+
+  sock.ev.on("contacts.upsert", (contacts) => {
+    for (const c of contacts || []) {
+      if (c?.id && c?.name) groupNameMap.set(c.id, c.name);
     }
   });
 

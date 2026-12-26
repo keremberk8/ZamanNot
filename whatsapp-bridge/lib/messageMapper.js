@@ -20,15 +20,16 @@ export function extractTextContent(message) {
   if (typeof message.documentMessage?.caption === "string" && message.documentMessage.caption.trim()) {
     return message.documentMessage.caption.trim();
   }
-  // Unwrap ephemeral / viewOnce wrappers
-  if (message.ephemeralMessage?.message) {
-    return extractTextContent(message.ephemeralMessage.message);
-  }
-  if (message.viewOnceMessage?.message) {
-    return extractTextContent(message.viewOnceMessage.message);
-  }
-  if (message.viewOnceMessageV2?.message) {
-    return extractTextContent(message.viewOnceMessageV2.message);
+  // Unwrap disappearing / view-once / captioned-document / edited message wrappers
+  for (const wrapper of [
+    "ephemeralMessage",
+    "viewOnceMessage",
+    "viewOnceMessageV2",
+    "viewOnceMessageV2Extension",
+    "documentWithCaptionMessage",
+    "editedMessage"
+  ]) {
+    if (message[wrapper]?.message) return extractTextContent(message[wrapper].message);
   }
   return "";
 }
@@ -83,7 +84,7 @@ export function mapBaileysMessage(waMsg, {
   const fallbackContact = waMsg?.pushName?.trim() || chatId.split("@")[0];
   const groupName = isGroup
     ? (groupNameMap.get(chatId)?.trim() || chatId.split("@")[0])
-    : (fromMe ? (groupNameMap.get(chatId)?.trim() || chatId.split("@")[0]) : fallbackContact);
+    : (groupNameMap.get(chatId)?.trim() || (fromMe ? chatId.split("@")[0] : fallbackContact));
 
   const senderName = fromMe
     ? "Ben"

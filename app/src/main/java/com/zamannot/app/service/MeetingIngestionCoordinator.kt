@@ -115,7 +115,7 @@ class MeetingIngestionCoordinator(
         // 2. Evaluate tracking mode: Global (all except muted) vs Selected (tracked && !muted)
         val settings = appPreferences.getSettings()
         if (!bypassTimestampGate && group.isMuted) {
-            return@withLock IngestionResult("Sohbet sessize alındı, atlandı.")
+            return@withLock IngestionResult("Sohbet takibi kapalı, atlandı.")
         }
 
         val effectiveEnabledAtMillis = if (bypassTimestampGate) {
@@ -155,24 +155,41 @@ class MeetingIngestionCoordinator(
             return@withLock IngestionResult("Yinelenen mesaj atlandı.")
         }
 
-        // 5. Maintenance: prune chat messages older than 12 hours & expire past meetings
-        chatMessageDao.pruneOldMessages(nowMillis - 12 * 3600_000L)
+        // 5. Maintenance: expire past meetings & prune old chat messages. The window must exceed the 48 h
+        // import range, otherwise an imported message is deleted again before it is analysed.
+        chatMessageDao.pruneOldMessages(nowMillis - 72 * 3600_000L)
         meetingNoteDao.expirePastMeetings(
             nowMillis = nowMillis,
             expireThresholdMillis = nowMillis - 15 * 60_000L
         )
 
         // 6. Load recent conversation window & active meeting context
-        val recentEntities = chatMessageDao.getRecentMessages(message.groupKey, limit = 18)
-        val analyzerMessages = recentEntities.map {
-            AnalyzerMessage(
-                id = it.id,
-                sender = it.senderName,
-                text = it.messageText,
-                timestampMillis = it.timestampMillis
-            )
+        // The analyzer treats the last entry as the message to interpret, so late arrivals (bridge backlog,
+        // imports) must not be shadowed by newer messages that are already stored.
+        val earlierMessages = chatMessageDao.getRecentMessages(message.groupKey, limit = 60)
+            .filter { it.id != insertId && it.timestampMillis <= message.timestampMillis }
+            .takeLast(17)
+            .map {
+                AnalyzerMessage(
+                    id = it.id,
+                    sender = it.senderName,
+                    text = it.messageText,
+                    timestampMillis = it.timestampMillis
+                )
+            }
+        val analyzerMessages = earlierMessages + AnalyzerMessage(
+            id = insertId,
+            sender = message.senderName,
+            text = message.messageText,
+            timestampMillis = message.timestampMillis
+        )
+        // Abandoned discussions must not lend their old candidate times to a new plan
+        val activeEntity = meetingNoteDao.getLatestActiveForGroup(message.groupKey)?.takeUnless {
+            it.status == MeetingStatus.DISCUSSING.name && nowMillis - it.updatedAtMillis > 48 * 3600_000L
         }
-        val activeEntity = meetingNoteDao.getLatestActiveForGroup(message.groupKey)
+        if (activeEntity != null && message.timestampMillis < activeEntity.sourceMessageTimeMillis) {
+            return@withLock IngestionResult("Daha yeni bir karar var, eski mesaj atlandı.")
+        }
         val activeContext = activeEntity?.let {
             val status = MeetingStatus.fromStringOrNull(it.status) ?: return@let null
             ActiveMeetingContext(

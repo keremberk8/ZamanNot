@@ -1249,7 +1249,7 @@ private fun WhatsAppChatRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 val statusHint = when {
-                    trackAllMode && chat.isMuted -> "Sessizde (izlenmiyor)"
+                    trackAllMode && chat.isMuted -> "Takip kapalı"
                     trackAllMode -> "İzleniyor"
                     chat.isTracked && !chat.isMuted -> "Seçili · İzleniyor"
                     else -> "Takipte değil"

@@ -50,7 +50,8 @@ class OfflineTurkishMeetingAnalyzer(
 
     private val futurePivotMarkers = listOf(
         "ama yarın", "ama yarin", "bir dahaki", "bir sonraki", "haftaya", "yarınki", "yarinki",
-        "bugünkü", "bugunku", "şimdi ", "simdi ", "gelecek", "yeni toplantı", "yeni toplanti"
+        "bugünkü", "bugunku", "şimdi ", "simdi ", "gelecek", "yeni toplantı", "yeni toplanti",
+        "yarın", "öbür gün"
     )
 
     private val cancellationKeywords = listOf(
@@ -63,6 +64,7 @@ class OfflineTurkishMeetingAnalyzer(
         "pardon", "değişti", "degisti", "değiştirdik", "degistirdik",
         "aldık", "aldik", "çektik", "cektik", "kaydırdık", "kaydirdik",
         "ertelendi", "erteledik", "güncellendi", "guncellendi", "düzeltme", "duzeltme",
+        "alındı", "çekildi", "kaydırıldı",
         "yok ", "yerine "
     )
 
@@ -140,6 +142,42 @@ class OfflineTurkishMeetingAnalyzer(
         NONE, MORNING, NOON, AFTERNOON, EVENING, NIGHT
     }
 
+    /** [rollsWeekly]: a bare weekday naming today moves to next week once that hour has passed. */
+    private data class DateRef(val date: LocalDate, val rollsWeekly: Boolean = false)
+
+    private val urlRegex = Regex("""(?:https?://|www\.)\S+""", RegexOption.IGNORE_CASE)
+
+    // Spoken hours ("sekiz buçukta", "saat on beşte") -> digits, longest phrase first
+    private val hourWords: Map<String, Int> = run {
+        val units = listOf("bir", "iki", "üç", "dört", "beş", "altı", "yedi", "sekiz", "dokuz")
+        val words = linkedMapOf<String, Int>()
+        units.forEachIndexed { i, w -> words[w] = i + 1 }
+        words["on"] = 10
+        units.forEachIndexed { i, w ->
+            words["on $w"] = 11 + i
+            words["on$w"] = 11 + i
+        }
+        words["yirmi"] = 20
+        units.take(3).forEachIndexed { i, w -> words["yirmi $w"] = 21 + i }
+        words.entries.sortedByDescending { it.key.length }
+            .flatMap { listOf(it.key to it.value, TurkishTextUtils.asciiFoldTr(it.key) to it.value) }
+            .distinct()
+            .toMap()
+    }
+    private val hourWordAlternatives =
+        hourWords.keys.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }
+    private val hourWordRegex = Regex(
+        """(?<![a-zçğıöşü])(saat\s+|sabah\s+|öğlen\s+|oglen\s+|öğleden sonra\s+|ogleden sonra\s+|akşam\s+|aksam\s+|gece\s+)?($hourWordAlternatives)(?=(\s+(?:buçuk|bucuk|gibi)|['’]?(?:de|da|te|ta)(?![a-zçğıöşü]))?)"""
+    )
+
+    private val quarterPhraseRegex = Regex(
+        """(?<![\d:.])(?:saat\s+)?([01]?\d|2[0-3])\s*['’]?\s*(?:(y?[ea])|(y?[ıiuü]))\s+([0-5]?\d|çeyrek|ceyrek)\s+(kala|geçe|gece)(?![a-zçğıöşü])"""
+    )
+    private val negatedTimeRegex = Regex(
+        """(?<![\d:.])(?:saat\s+)?\d{1,2}(?:[:.]\d{2})?\s*['’]?(?:de|da|te|ta)?\s+de[ğg]il(?![a-zçğıöşü])(?!\s*m[iı])"""
+    )
+    private val monthDayRegex = Regex("""(?<![a-zçğıöşü])ay[ıi]n\s+([0-3]?\d)(?!\d)\s*['’]?[a-zçğıöşü]*""")
+
     private val hourRangeRegex = Regex(
         """(?<![\d./-])(?:(sabah|öğlen|oglen|öğleden sonra|ogleden sonra|akşam|aksam|gece)\s+)?(?:saat\s+)?([01]?\d|2[0-3])(?:[:.]([0-5]\d))?\s*[-–—]\s*([01]?\d|2[0-3])(?:[:.]([0-5]\d))?(?:\s*(arası|arasi|arasında|arasinda|gibi|civari|civarı|sularında|sularinda|de|da|te|ta|'de|'da|'te|'ta|’de|’da|’te|’ta)(?=\s|$|[.,!?;:]))?(?![\d./-])""",
         RegexOption.IGNORE_CASE
@@ -154,11 +192,11 @@ class OfflineTurkishMeetingAnalyzer(
     )
     private val hhmmRegex = Regex("""(?<!\d)([01]?\d|2[0-3])[:.]([0-5]\d)(?!\d)""")
     private val saatWordRegex = Regex(
-        """(?<![a-zçğıöşü])saat\s+([01]?\d|2[0-3])(?:[:.]([0-5]\d))?(?:\s*(buçuk|bucuk|çeyrek|ceyrek))?""",
+        """(?<![a-zçğıöşü])saat\s+([01]?\d|2[0-3])(?:[:.]([0-5]\d))?(?!\d)(?:\s*(buçuk|bucuk|çeyrek|ceyrek))?""",
         RegexOption.IGNORE_CASE
     )
     private val periodTimeRegex = Regex(
-        """(?<![a-zçğıöşü])(sabah|öğlen|oglen|öğleden sonra|ogleden sonra|akşam|aksam|gece)\s+(?:saat\s+)?([01]?\d|2[0-3])(?:[:.]([0-5]\d))?(?:\s*(buçuk|bucuk|çeyrek|ceyrek))?""",
+        """(?<![a-zçğıöşü])(sabah|öğlen|oglen|öğleden sonra|ogleden sonra|akşam|aksam|gece)\s+(?:saat\s+)?([01]?\d|2[0-3])(?:[:.]([0-5]\d))?(?!\d)(?:\s*(buçuk|bucuk|çeyrek|ceyrek))?""",
         RegexOption.IGNORE_CASE
     )
     private val spokenHalfRegex = Regex(
@@ -169,13 +207,17 @@ class OfflineTurkishMeetingAnalyzer(
         """(?<!\d)([01]?\d|2[0-3])\s*(?:'|’)?\s*(?:de|da|te|ta|ye|ya|e|a|gibi|civari|civarı|kadar|sularında|sularinda)(?=\s|$|[.,!?;:])""",
         RegexOption.IGNORE_CASE
     )
-    private val dayMonthNumericRegex = Regex("""(?<!\d)([0-3]?\d)[./]([01]?\d)(?:[./](20\d{2}))?(?!\d)""")
+    private val dayMonthNumericRegex = Regex("""(?<!\d)([0-3]?\d)[./]([01]?\d)(?:[./](20\d{2}|\d{2}))?(?!\d)""")
+    // Full month names may carry a suffix ("28 aralıkta"); abbreviations ("26 ara") only count
+    // right before a time or at the end, so "10 ara verelim" is not read as 10 December.
     private val dayMonthWordRegex = Regex(
-        """(?<!\d)([0-3]?\d)\s+(ocak|şubat|subat|mart|nisan|mayıs|mayis|haziran|temmuz|ağustos|agustos|eylül|eylul|ekim|kasım|kasim|aralık|aralik|oca|şub|sub|mar|nis|may|haz|tem|ağu|agu|eyl|eki|kas|ara)\.?(?![a-zçğıöşü])(?:\s+(20\d{2}))?""",
+        """(?<!\d)([0-3]?\d)\s+(?:(ocak|şubat|subat|mart|nisan|mayıs|mayis|haziran|temmuz|ağustos|agustos|eylül|eylul|ekim|kasım|kasim|aralık|aralik)(?:['’]?(?:ta|te|da|de|a|e|ı|i|u|ü|ın|in|un|ün))?(?![a-zçğıöşü])|(oca|şub|sub|mar|nis|may|haz|tem|ağu|agu|eyl|eki|kas|ara)\.?(?=\s*(?:\d|saat|$|[,;])))(?:\s+(20\d{2}))?""",
         RegexOption.IGNORE_CASE
     )
+    // The lookbehind keeps clock minutes intact ("15:00 aynı yerde" must not match "00 ay"),
+    // and the trailing boundary stops units from matching inside longer words.
     private val durationNoiseRegex = Regex(
-        """(?<!\d)\d+(?:\s*(?:[-–—]|veya|ya\s+da)\s*\d+)?\s*(?:saat\s+(?:sürdü|surdu|sürecek|surecek|sürer|surer|çalıştık|calistik|bekledik|oturduk|kaldık|kaldik)|saatlik|dk|dakika|saniye|tl|lira|₺|usd|eur|kişi|kisi|gün|gun|hafta|ay|yıl|yil|sınıf|sinif|numara|yaşında|yasinda|gb|mb|%|adet|tane|sayfa|soru|puan|km)""",
+        """(?<![\d:.])\d+(?:\s*(?:[-–—]|veya|ya\s+da)\s*\d+)?\s*(?:(?:buçuk\s+|bucuk\s+)?saat\s+(?:sürdü|surdu|sürecek|surecek|sürer|surer|çalıştık|calistik|bekledik|oturduk|kaldık|kaldik)|(?:buçuk|bucuk)\s+saat|saatlik|(?:dk|dakika|saniye|tl|lira|₺|usd|eur|kişi|kisi|gün|gun|hafta|ay|yıl|yil|sınıf|sinif|numara|yaşında|yasinda|gb|mb|%|adet|tane|sayfa|soru|puan|km)(?:l[ıiuü]k|[dt][ae]n?|y[ae]|s[ıi]|n[ıi]n|l[ae]r[ıi]?|y[ıi]z)?)(?![a-zçğıöşü])""",
         RegexOption.IGNORE_CASE
     )
 
@@ -188,17 +230,21 @@ class OfflineTurkishMeetingAnalyzer(
     ): MeetingAnalysisResult? {
         if (messages.isEmpty()) return null
         val latest = messages.last()
-        val latestLower = TurkishTextUtils.lowercaseTr(latest.text)
+        val latestWithUrls = TurkishTextUtils.lowercaseTr(latest.text)
+        val latestLower = prepareText(latest.text)
         val nowZdt = Instant.ofEpochMilli(nowMillis).atZone(zoneId)
+        // "yarın" / "akşam 8" are relative to when the message was SENT, not when we process it
+        // (exported chats, bridge backlog and late notifications can be up to days old).
+        val sentZdt = sentAt(latest, nowMillis)
 
-        val parsedDate = parseDate(latestLower, nowZdt.toLocalDate())
+        val parsedDate = parseDate(latestLower, sentZdt.toLocalDate())
 
         // Check meeting context in latest message, active meeting, recent 45 min messages, or explicit time question with date/period
         val recentWindowCutoff = latest.timestampMillis - 45 * 60_000L
         val recentContextMessages = messages.filter { it.timestampMillis >= recentWindowCutoff }
 
-        val latestMatchedCustom = findMatchedCustomKeyword(latest.text, latestLower, customKeywords)
-        val latestHasMeetingWord = hasBuiltInMeetingKeyword(latestLower) || latestMatchedCustom != null
+        val latestMatchedCustom = findMatchedCustomKeyword(latest.text, latestWithUrls, customKeywords)
+        val latestHasMeetingWord = hasBuiltInMeetingKeyword(latestWithUrls) || latestMatchedCustom != null
         val recentMatchedCustom = recentContextMessages.asReversed().firstNotNullOfOrNull { msg ->
             findMatchedCustomKeyword(msg.text, TurkishTextUtils.lowercaseTr(msg.text), customKeywords)
         }
@@ -217,7 +263,7 @@ class OfflineTurkishMeetingAnalyzer(
         }
 
         // Extract times from latest message
-        val parsedTimes = extractTimes(latest.text, latestLower, parsedDate, nowZdt)
+        val parsedTimes = extractTimes(latestLower, parsedDate?.date, sentZdt)
 
         val isCancel = hasCancellationIntent(latestLower)
         val isQuestion = isDiscussionOrQuestion(latestLower)
@@ -229,6 +275,35 @@ class OfflineTurkishMeetingAnalyzer(
         val existingCandidates = activeMeeting?.candidateTimes?.toMutableList() ?: mutableListOf()
         val extractedMeetingUrl = recentContextMessages.asReversed()
             .firstNotNullOfOrNull { TurkishTextUtils.extractMeetingUrl(it.text) }
+
+        // 0. Day-only reschedule ("toplantı cumaya alındı"): keep the agreed clock time, move the date
+        val currentMillis = activeMeeting?.meetingTimeMillis
+        if (activeMeeting?.status == MeetingStatus.CONFIRMED && currentMillis != null &&
+            parsedDate != null && parsedTimes.isEmpty() && isReschedule && !isQuestion && latestHasMeetingWord &&
+            !hasHardCancellation(latestLower)
+        ) {
+            val moved = parsedDate.date
+                .atTime(Instant.ofEpochMilli(currentMillis).atZone(zoneId).toLocalTime())
+                .atZone(zoneId)
+            if (moved.isAfter(nowZdt)) {
+                val movedMillis = moved.toInstant().toEpochMilli()
+                return MeetingAnalysisResult(
+                    status = MeetingStatus.CONFIRMED,
+                    title = title,
+                    candidateTimes = listOf(moved.format(displayTimeFormatter)),
+                    confirmedTimeMillis = movedMillis,
+                    noteSummary = "$groupDisplayName · $title yeni tarihiyle güncellendi: ${moved.format(displayDateTimeFormatter)}",
+                    sourceSender = latest.sender,
+                    sourceMessageText = latest.text,
+                    sourceMessageTimeMillis = latest.timestampMillis,
+                    discussionTrail = buildTrail(recentContextMessages),
+                    engine = AnalysisEngine.OFFLINE_NLP,
+                    isReschedule = movedMillis != currentMillis,
+                    matchedKeyword = matchedKeyword,
+                    meetingUrl = extractedMeetingUrl
+                )
+            }
+        }
 
         // 1. Cancellation check (only if not asking a question and no replacement new time is proposed)
         if (isCancel && !isQuestion && parsedTimes.isEmpty() && activeMeeting != null) {
@@ -250,7 +325,7 @@ class OfflineTurkishMeetingAnalyzer(
 
         // 2. If latest message has multiple candidate times OR question/negotiation phrasing
         if (parsedTimes.size >= 2 || (isQuestion && (parsedTimes.isNotEmpty() || latestHasMeetingWord || hasTimeQuestionWithDateOrPeriod || activeMeeting != null))) {
-            val newCandidateLabels = parsedTimes.map { formatCandidateLabel(it, parsedDate, nowZdt) }
+            val newCandidateLabels = parsedTimes.map { formatCandidateLabel(it, parsedDate, sentZdt, nowZdt) }
             val mergedCandidates = (existingCandidates + newCandidateLabels)
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
@@ -281,7 +356,7 @@ class OfflineTurkishMeetingAnalyzer(
         // 3. Reschedule of an existing confirmed meeting
         if (activeMeeting?.status == MeetingStatus.CONFIRMED && parsedTimes.size == 1 && (isReschedule || isConfirm || latestHasMeetingWord)) {
             val effectiveDate = parsedDate ?: inferInheritedDate(parsedTimes.first(), activeMeeting, recentContextMessages, nowZdt)
-            val resolved = resolveFutureDateTime(parsedTimes.first(), effectiveDate, nowZdt)
+            val resolved = resolveFutureDateTime(parsedTimes.first(), effectiveDate, sentZdt, nowZdt)
             if (resolved != null) {
                 val resolvedMillis = resolved.toInstant().toEpochMilli()
                 val timeChanged = activeMeeting.meetingTimeMillis != resolvedMillis
@@ -311,7 +386,7 @@ class OfflineTurkishMeetingAnalyzer(
         // 4. Single time found in latest message (direct announcement or decision)
         if (parsedTimes.size == 1 && !isQuestion) {
             val effectiveDate = parsedDate ?: inferInheritedDate(parsedTimes.first(), activeMeeting, recentContextMessages, nowZdt)
-            val resolved = resolveFutureDateTime(parsedTimes.first(), effectiveDate, nowZdt) ?: return null
+            val resolved = resolveFutureDateTime(parsedTimes.first(), effectiveDate, sentZdt, nowZdt) ?: return null
             val formattedTime = resolved.format(displayTimeFormatter)
             val formattedDateTime = resolved.format(displayDateTimeFormatter)
 
@@ -345,7 +420,7 @@ class OfflineTurkishMeetingAnalyzer(
                 )
             } else {
                 // Single bare time without clear confirmation word -> mark as discussing so we never prematurely fire alarm
-                val merged = (existingCandidates + formatCandidateLabel(parsedTimes.first(), effectiveDate, nowZdt)).distinct()
+                val merged = (existingCandidates + formatCandidateLabel(parsedTimes.first(), effectiveDate, sentZdt, nowZdt)).distinct()
                 return MeetingAnalysisResult(
                     status = MeetingStatus.DISCUSSING,
                     title = title,
@@ -387,6 +462,32 @@ class OfflineTurkishMeetingAnalyzer(
         }
 
         return null
+    }
+
+    /** Resolves a stored candidate label such as "21:00" or "29 Ara 15:00"; null when it cannot be a future time. */
+    fun parseCandidateLabelMillis(label: String, nowMillis: Long = System.currentTimeMillis()): Long? =
+        parseCandidateLabelToFuture(label, Instant.ofEpochMilli(nowMillis).atZone(zoneId))
+            ?.toInstant()?.toEpochMilli()
+
+    private fun sentAt(message: AnalyzerMessage, nowMillis: Long): ZonedDateTime {
+        val millis = message.timestampMillis.takeIf { it in 1..nowMillis } ?: nowMillis
+        return Instant.ofEpochMilli(millis).atZone(zoneId)
+    }
+
+    /** Lowercases, drops links (their digits and "?" are not chat content) and turns spoken hours into digits. */
+    private fun prepareText(text: String): String {
+        val withoutUrls = urlRegex.replace(TurkishTextUtils.lowercaseTr(text), " ")
+        return hourWordRegex.replace(withoutUrls) { m ->
+            val prefix = m.groupValues[1]
+            val word = m.groupValues[2]
+            val suffix = m.groupValues[3]
+            val afterSaat = prefix.startsWith("saat")
+            // "bir"/"on" double as "a" / "him": require a time prefix or "buçuk" for them
+            val ambiguous = word == "bir" || word == "on"
+            val isHour = afterSaat ||
+                (suffix.isNotEmpty() && (!ambiguous || prefix.isNotEmpty() || suffix.contains("bu")))
+            if (isHour) "$prefix${hourWords.getValue(word)}" else m.value
+        }
     }
 
     private fun hasBuiltInMeetingKeyword(lowerText: String): Boolean {
@@ -464,7 +565,7 @@ class OfflineTurkishMeetingAnalyzer(
         val folded = TurkishTextUtils.asciiFoldTr(lowerText)
         val hasPast = pastTenseMarkers.any { marker ->
             val fMarker = TurkishTextUtils.asciiFoldTr(marker)
-            folded.contains(fMarker)
+            Regex("""(?<![a-z])${Regex.escape(fMarker)}""").containsMatchIn(folded)
         }
         if (!hasPast) return false
         val hasFuturePivot = futurePivotMarkers.any { marker ->
@@ -476,6 +577,14 @@ class OfflineTurkishMeetingAnalyzer(
     private fun hasCancellationIntent(lowerText: String): Boolean {
         val folded = TurkishTextUtils.asciiFoldTr(lowerText)
         return cancellationKeywords.any { folded.contains(TurkishTextUtils.asciiFoldTr(it)) }
+    }
+
+    /** Cancellation wording other than "ertelendi", which only postpones when a new day is given. */
+    private fun hasHardCancellation(lowerText: String): Boolean {
+        val folded = TurkishTextUtils.asciiFoldTr(lowerText)
+        return cancellationKeywords
+            .map { TurkishTextUtils.asciiFoldTr(it) }
+            .any { !it.contains("ertelendi") && folded.contains(it) }
     }
 
     private fun hasRescheduleIntent(lowerText: String): Boolean {
@@ -504,14 +613,47 @@ class OfflineTurkishMeetingAnalyzer(
         }
     }
 
+    /** Numeric dates: DD/MM, DD.MM.YYYY, or DD.MM when the text says "tarih" or gives a separate clock time after it. */
+    private fun findNumericDates(text: String): List<MatchResult> =
+        dayMonthNumericRegex.findAll(text).filter { m ->
+            val day = m.groupValues[1].toIntOrNull() ?: 99
+            val month = m.groupValues[2].toIntOrNull() ?: 99
+            if (day !in 1..31 || month !in 1..12) return@filter false
+            if (m.value.contains("/") || m.groupValues[3].isNotBlank() || text.contains("tarih")) return@filter true
+            if (m.groupValues[2].length != 2 || text.substring(0, m.range.first).trimEnd().endsWith("saat")) {
+                return@filter false
+            }
+            val rest = text.substring(m.range.last + 1)
+            val clock = Regex("""(?<!\d)\d{1,2}:\d{2}|saat\s+\d""").find(rest) ?: return@filter false
+            !Regex("""[-–—]|veya|ya\s+da|yoksa|(?<![a-z])m[ıiuü](?![a-z])""")
+                .containsMatchIn(rest.substring(0, clock.range.first))
+        }.toList()
+
     private fun extractTimes(
-        originalText: String,
         lowerText: String,
         parsedDate: LocalDate?,
         nowZdt: ZonedDateTime
     ): List<ParsedTime> {
-        // Remove duration/price/quantity noise before scanning for times
-        val sanitized = durationNoiseRegex.replace(lowerText) { " ".repeat(it.value.length) }
+        fun blank(m: MatchResult): String = " ".repeat(m.value.length)
+
+        // Remove duration/price/quantity noise, "ayın 28'i" and rejected times ("3'te değil") before scanning
+        val denoised = lowerText
+            .replace(durationNoiseRegex, ::blank)
+            .replace(monthDayRegex, ::blank)
+            .replace(negatedTimeRegex, ::blank)
+        // "5'e çeyrek kala" / "8'i 10 geçe" become plain clock times
+        val sanitized = quarterPhraseRegex.replace(denoised) { m ->
+            val before = m.groupValues[5] == "kala"
+            // "-e ... kala" and "-i ... geçe" are the only valid pairings
+            if (before != m.groupValues[2].isNotEmpty()) return@replace m.value
+            val minutes = m.groupValues[4].toIntOrNull() ?: 15
+            val hour = resolveHour(
+                m.groupValues[1], 0, false,
+                detectPeriodHint(denoised.removeRange(m.range)), parsedDate, nowZdt
+            )
+            val total = Math.floorMod(hour * 60 + if (before) -minutes else minutes, 24 * 60)
+            String.format(java.util.Locale.ROOT, "%02d:%02d ", total / 60, total % 60)
+        }
         val results = mutableListOf<ParsedTime>()
         val usedRanges = mutableListOf<IntRange>()
 
@@ -524,16 +666,7 @@ class OfflineTurkishMeetingAnalyzer(
         val globalPeriod = detectPeriodHint(sanitized)
 
         // Identify numeric date ranges (DD/MM[/YYYY], DD.MM.YYYY, or DD.MM near "tarih") so they are never read as times
-        val dateRanges = dayMonthNumericRegex.findAll(sanitized)
-            .filter { match ->
-                val a = match.groupValues[1].toIntOrNull() ?: 99
-                val b = match.groupValues[2].toIntOrNull() ?: 99
-                val hasYear = match.groupValues[3].isNotBlank()
-                val hasSlash = match.value.contains("/")
-                a in 1..31 && b in 1..12 && (hasSlash || hasYear || lowerText.contains("tarih"))
-            }
-            .map { it.range }
-            .toList()
+        val dateRanges = findNumericDates(sanitized).map { it.range }
 
         fun overlapsDate(range: IntRange): Boolean = dateRanges.any { it.first <= range.last && range.first <= it.last }
 
@@ -546,7 +679,6 @@ class OfflineTurkishMeetingAnalyzer(
             val periodStr = match.groupValues[1]
             val rawH1 = match.groupValues[2].toIntOrNull() ?: continue
             val m1 = match.groupValues[3].toIntOrNull() ?: 0
-            val rawH2 = match.groupValues[4].toIntOrNull() ?: continue
             val m2 = match.groupValues[5].toIntOrNull() ?: 0
             val trailingHint = match.groupValues[6]
 
@@ -557,16 +689,9 @@ class OfflineTurkishMeetingAnalyzer(
                 match.value.lowercase(TurkishTextUtils.TR_LOCALE).contains("saat")
 
             val period = if (periodStr.isNotBlank()) detectPeriodHint(periodStr) else globalPeriod
-            val h1 = if (rawH1 in 1..11 && (period != PeriodHint.NONE || match.groupValues[3].isBlank())) {
-                normalizeHourWithPeriod(rawH1, period, parsedDate, nowZdt)
-            } else {
-                rawH1
-            }
-            val h2 = if (rawH2 in 1..11 && (period != PeriodHint.NONE || match.groupValues[5].isBlank())) {
-                normalizeHourWithPeriod(rawH2, period, parsedDate, nowZdt)
-            } else {
-                rawH2
-            }
+            val adjacent = periodStr.isNotBlank()
+            val h1 = resolveHour(match.groupValues[2], m1, match.groupValues[3].isNotBlank(), period, parsedDate, nowZdt, adjacent)
+            val h2 = resolveHour(match.groupValues[4], m2, match.groupValues[5].isNotBlank(), period, parsedDate, nowZdt, adjacent)
 
             if (!hasExplicitSignal) {
                 // Guard bare "1-2 şey" noise while still allowing realistic ranges like "15-17" or "20-21"
@@ -587,11 +712,9 @@ class OfflineTurkishMeetingAnalyzer(
             if (trailingMonthRegex.containsMatchIn(after) || trailingUnitNoiseRegex.containsMatchIn(after)) continue
 
             val p1Str = match.groupValues[1]
-            val rawH1 = match.groupValues[2].toIntOrNull() ?: continue
             val explicitM1 = match.groupValues[3].toIntOrNull()
             val wordM1 = match.groupValues[4]
             val p2Str = match.groupValues[5]
-            val rawH2 = match.groupValues[6].toIntOrNull() ?: continue
             val explicitM2 = match.groupValues[7].toIntOrNull()
             val wordM2 = match.groupValues[8]
 
@@ -600,16 +723,8 @@ class OfflineTurkishMeetingAnalyzer(
             val p1 = if (p1Str.isNotBlank()) detectPeriodHint(p1Str) else globalPeriod
             val p2 = if (p2Str.isNotBlank()) detectPeriodHint(p2Str) else p1
 
-            val h1 = if (rawH1 in 1..11 && (p1 != PeriodHint.NONE || explicitM1 == null)) {
-                normalizeHourWithPeriod(rawH1, p1, parsedDate, nowZdt)
-            } else {
-                rawH1
-            }
-            val h2 = if (rawH2 in 1..11 && (p2 != PeriodHint.NONE || explicitM2 == null)) {
-                normalizeHourWithPeriod(rawH2, p2, parsedDate, nowZdt)
-            } else {
-                rawH2
-            }
+            val h1 = resolveHour(match.groupValues[2], m1, explicitM1 != null, p1, parsedDate, nowZdt, p1Str.isNotBlank())
+            val h2 = resolveHour(match.groupValues[6], m2, explicitM2 != null, p2, parsedDate, nowZdt, (p1Str + p2Str).isNotBlank())
 
             if (h1 in 0..23 && m1 in 0..59 && h2 in 0..23 && m2 in 0..59) {
                 results.add(ParsedTime(h1, m1, p1, match.value.trim()))
@@ -621,22 +736,12 @@ class OfflineTurkishMeetingAnalyzer(
         // 3. Question-particle paired hours (e.g. "3 mü 5 mi?", "15:00 mı olsun 17:00 mi?")
         for (match in questionPairHourRegex.findAll(sanitized)) {
             if (overlaps(match.range) || overlapsDate(match.range)) continue
-            val rawH1 = match.groupValues[1].toIntOrNull() ?: continue
             val explicitM1 = match.groupValues[2].toIntOrNull()
-            val rawH2 = match.groupValues[3].toIntOrNull() ?: continue
             val explicitM2 = match.groupValues[4].toIntOrNull()
             val m1 = explicitM1 ?: 0
             val m2 = explicitM2 ?: 0
-            val h1 = if (rawH1 in 1..11 && (globalPeriod != PeriodHint.NONE || explicitM1 == null)) {
-                normalizeHourWithPeriod(rawH1, globalPeriod, parsedDate, nowZdt)
-            } else {
-                rawH1
-            }
-            val h2 = if (rawH2 in 1..11 && (globalPeriod != PeriodHint.NONE || explicitM2 == null)) {
-                normalizeHourWithPeriod(rawH2, globalPeriod, parsedDate, nowZdt)
-            } else {
-                rawH2
-            }
+            val h1 = resolveHour(match.groupValues[1], m1, explicitM1 != null, globalPeriod, parsedDate, nowZdt)
+            val h2 = resolveHour(match.groupValues[3], m2, explicitM2 != null, globalPeriod, parsedDate, nowZdt)
             if (h1 in 0..23 && m1 in 0..59 && h2 in 0..23 && m2 in 0..59) {
                 results.add(ParsedTime(h1, m1, globalPeriod, match.value.trim()))
                 results.add(ParsedTime(h2, m2, globalPeriod, match.value.trim()))
@@ -648,11 +753,10 @@ class OfflineTurkishMeetingAnalyzer(
         for (match in periodTimeRegex.findAll(sanitized)) {
             if (overlaps(match.range)) continue
             val period = detectPeriodHint(match.groupValues[1])
-            val rawHour = match.groupValues[2].toIntOrNull() ?: continue
             val explicitMin = match.groupValues[3].toIntOrNull()
             val wordMin = match.groupValues[4]
             val minute = explicitMin ?: wordMinuteToInt(wordMin)
-            val hour = normalizeHourWithPeriod(rawHour, period, parsedDate, nowZdt)
+            val hour = resolveHour(match.groupValues[2], minute, explicitMin != null, period, parsedDate, nowZdt, adjacentPeriod = true)
             if (hour in 0..23 && minute in 0..59) {
                 results.add(ParsedTime(hour, minute, period, match.value.trim()))
                 usedRanges.add(match.range)
@@ -662,11 +766,10 @@ class OfflineTurkishMeetingAnalyzer(
         // 5. "saat 15", "saat 19:30", "saat 8 buçuk"
         for (match in saatWordRegex.findAll(sanitized)) {
             if (overlaps(match.range)) continue
-            val rawHour = match.groupValues[1].toIntOrNull() ?: continue
             val explicitMin = match.groupValues[2].toIntOrNull()
             val wordMin = match.groupValues[3]
             val minute = explicitMin ?: wordMinuteToInt(wordMin)
-            val hour = normalizeHourWithPeriod(rawHour, globalPeriod, parsedDate, nowZdt)
+            val hour = resolveHour(match.groupValues[1], minute, explicitMin != null, globalPeriod, parsedDate, nowZdt)
             if (hour in 0..23 && minute in 0..59) {
                 results.add(ParsedTime(hour, minute, globalPeriod, match.value.trim()))
                 usedRanges.add(match.range)
@@ -676,17 +779,8 @@ class OfflineTurkishMeetingAnalyzer(
         // 6. Explicit HH:MM or HH.MM (skip numeric dates)
         for (match in hhmmRegex.findAll(sanitized)) {
             if (overlaps(match.range) || overlapsDate(match.range)) continue
-            val rawHour = match.groupValues[1].toIntOrNull() ?: continue
             val minute = match.groupValues[2].toIntOrNull() ?: continue
-            val separator = if (match.value.contains('.')) '.' else ':'
-            if (separator == '.' && rawHour > 23) continue
-            if (separator == '.' && rawHour in 1..31 && minute in 1..12 && lowerText.contains("tarih")) continue
-
-            val hour = if (rawHour in 1..11 && globalPeriod != PeriodHint.NONE) {
-                normalizeHourWithPeriod(rawHour, globalPeriod, parsedDate, nowZdt)
-            } else {
-                rawHour
-            }
+            val hour = resolveHour(match.groupValues[1], minute, true, globalPeriod, parsedDate, nowZdt)
             if (hour in 0..23 && minute in 0..59) {
                 results.add(ParsedTime(hour, minute, globalPeriod, match.value.trim()))
                 usedRanges.add(match.range)
@@ -696,10 +790,8 @@ class OfflineTurkishMeetingAnalyzer(
         // 7. Spoken half/quarter (e.g. "8 buçuk", "8 buçukta", "9 çeyrekte")
         for (match in spokenHalfRegex.findAll(sanitized)) {
             if (overlaps(match.range)) continue
-            val rawHour = match.groupValues[1].toIntOrNull() ?: continue
-            val word = match.groupValues[2]
-            val minute = wordMinuteToInt(word)
-            val hour = normalizeHourWithPeriod(rawHour, globalPeriod, parsedDate, nowZdt)
+            val minute = wordMinuteToInt(match.groupValues[2])
+            val hour = resolveHour(match.groupValues[1], minute, false, globalPeriod, parsedDate, nowZdt)
             if (hour in 0..23 && minute in 0..59) {
                 results.add(ParsedTime(hour, minute, globalPeriod, match.value.trim()))
                 usedRanges.add(match.range)
@@ -709,10 +801,9 @@ class OfflineTurkishMeetingAnalyzer(
         // 8. Suffixed hours (e.g. "17'de", "10'da", "20de", "7 gibi")
         for (match in suffixedHourRegex.findAll(sanitized)) {
             if (overlaps(match.range)) continue
-            val rawHour = match.groupValues[1].toIntOrNull() ?: continue
             val after = afterMatchSnippet(match.range)
             if (trailingMonthRegex.containsMatchIn(after) || trailingUnitNoiseRegex.containsMatchIn(after)) continue
-            val hour = normalizeHourWithPeriod(rawHour, globalPeriod, parsedDate, nowZdt)
+            val hour = resolveHour(match.groupValues[1], 0, false, globalPeriod, parsedDate, nowZdt)
             if (hour in 0..23) {
                 results.add(ParsedTime(hour, 0, globalPeriod, match.value.trim()))
                 usedRanges.add(match.range)
@@ -731,119 +822,128 @@ class OfflineTurkishMeetingAnalyzer(
         }
     }
 
+    private val nightWordRegex = Regex("""(?<![a-zçğıöşü])gece(?:ye|nin|si|ki|leyin)?(?![a-zçğıöşü])""")
+
     private fun detectPeriodHint(lowerText: String): PeriodHint {
         val folded = TurkishTextUtils.asciiFoldTr(lowerText)
+        fun hasWord(stem: String) = Regex("(?<![a-z])$stem").containsMatchIn(folded)
         return when {
-            folded.contains("ogleden sonra") -> PeriodHint.AFTERNOON
-            folded.contains("aksam") -> PeriodHint.EVENING
-            folded.contains("gece") -> PeriodHint.NIGHT
-            folded.contains("sabah") -> PeriodHint.MORNING
-            folded.contains("oglen") || folded.contains("ogle") -> PeriodHint.NOON
+            hasWord("ogleden sonra") -> PeriodHint.AFTERNOON
+            hasWord("aksam") -> PeriodHint.EVENING
+            // Matched unfolded: "geçen", "geçerli" and "geçe" would all fold into "gece"
+            nightWordRegex.containsMatchIn(lowerText) -> PeriodHint.NIGHT
+            hasWord("sabah") -> PeriodHint.MORNING
+            hasWord("ogle") -> PeriodHint.NOON
             else -> PeriodHint.NONE
         }
     }
 
-    private fun normalizeHourWithPeriod(
-        rawHour: Int,
+    /**
+     * Maps a written hour to 0..23. A leading zero ("08:30") is 24-hour notation and stays literal
+     * unless a period word stands right next to it ("akşam 08:30").
+     */
+    private fun resolveHour(
+        rawText: String,
+        minute: Int,
+        explicitMinutes: Boolean,
         period: PeriodHint,
         parsedDate: LocalDate?,
-        nowZdt: ZonedDateTime
+        sentZdt: ZonedDateTime,
+        adjacentPeriod: Boolean = false
     ): Int {
-        if (rawHour >= 13 || rawHour == 0) return rawHour
+        val raw = rawText.toInt()
+        if (raw >= 13 || raw == 0) return raw
+        if (rawText.startsWith("0") && !adjacentPeriod) return raw
         return when (period) {
-            PeriodHint.MORNING -> if (rawHour == 12) 0 else rawHour
-            PeriodHint.NOON -> if (rawHour < 11) rawHour + 12 else rawHour
-            PeriodHint.AFTERNOON, PeriodHint.EVENING -> if (rawHour < 12) rawHour + 12 else rawHour
-            PeriodHint.NIGHT -> when {
-                rawHour == 12 -> 0
-                rawHour in 8..11 -> rawHour + 12
-                else -> rawHour
+            PeriodHint.MORNING -> if (raw == 12) 0 else raw
+            PeriodHint.NOON -> if (raw <= 5) raw + 12 else raw
+            PeriodHint.AFTERNOON -> if (raw < 12) raw + 12 else raw
+            PeriodHint.EVENING -> if (raw < 12) raw + 12 else 0
+            PeriodHint.NIGHT -> when (raw) {
+                12 -> 0
+                in 8..11 -> raw + 12
+                else -> raw
             }
             PeriodHint.NONE -> {
-                // Smart Turkish colloquial inference: 1..7 almost always means 13..19
-                if (rawHour in 1..7) {
-                    rawHour + 12
-                } else if (rawHour in 8..11) {
-                    // For 8..11 without explicit period, prefer evening if morning already passed today
-                    val targetDate = parsedDate ?: nowZdt.toLocalDate()
-                    val morningCandidate = ZonedDateTime.of(targetDate, LocalTime.of(rawHour, 0), zoneId)
-                    if (targetDate == nowZdt.toLocalDate() && morningCandidate.isBefore(nowZdt.plusMinutes(1))) {
-                        rawHour + 12
-                    } else {
-                        rawHour
-                    }
-                } else {
-                    rawHour
+                val date = parsedDate ?: sentZdt.toLocalDate()
+                val morningPassed = date == sentZdt.toLocalDate() &&
+                    date.atTime(raw, minute).atZone(zoneId).isBefore(sentZdt)
+                when {
+                    // Colloquial Turkish: "5'te" / "5:30'da" mean the afternoon
+                    raw <= 6 -> raw + 12
+                    raw == 7 && !explicitMinutes -> 19
+                    raw in 7..9 && morningPassed -> raw + 12
+                    // "10:00" is unambiguous 24-hour notation; "10'da" may still mean 22:00
+                    raw in 10..11 && !explicitMinutes && morningPassed -> raw + 12
+                    else -> raw
                 }
             }
         }
     }
 
-    private fun parseDate(lowerText: String, today: LocalDate): LocalDate? {
-        val folded = TurkishTextUtils.asciiFoldTr(lowerText)
+    private fun parseDate(lowerText: String, today: LocalDate): DateRef? {
+        val full = TurkishTextUtils.asciiFoldTr(lowerText)
+        fun has(pattern: String, text: String = full) = Regex("(?<![a-z])(?:$pattern)(?![a-z])").containsMatchIn(text)
+
+        if (has("obur gun[a-z]*|yarindan sonra[a-z]*|yarin degil ertesi gun[a-z]*")) return DateRef(today.plusDays(2))
+
+        // Drop rejected days ("yarın değil cuma") but keep "yarın değil mi?"
+        val weekdayNames = weekdayMap.keys.map { TurkishTextUtils.asciiFoldTr(it) }.distinct()
+        val folded = full.replace(
+            Regex("(?<![a-z])(?:bugun|yarin|${weekdayNames.joinToString("|")}) degil(?![a-z])(?! *mi)"),
+            " "
+        )
+        val nextWeek = has("haftaya|gelecek hafta|onumuzdeki hafta", folded)
         when {
-            folded.contains("obur gun") || folded.contains("ertesi gun") -> return today.plusDays(2)
-            folded.contains("yarin") -> return today.plusDays(1)
-            folded.contains("bugun") || folded.contains("bu aksam") || folded.contains("bu gece") -> return today
+            has("haftaya bugun", folded) -> return DateRef(today.plusDays(7))
+            has("ertesi gun[a-z]*", folded) -> return DateRef(today.plusDays(1))
+            has("yarin(?:ki[a-z]*|a|da)?", folded) -> return DateRef(today.plusDays(1))
+            has("bugun(?:ku[a-z]*|e)?|bu (?:sabah|ogle|oglen|aksam|gece)[a-z]*", folded) -> return DateRef(today)
+        }
+
+        fun dateOrNull(year: Int?, month: Int, day: Int): DateRef? = try {
+            val candidate = LocalDate.of(year ?: today.year, month, day)
+            DateRef(if (year == null && candidate.isBefore(today)) candidate.plusYears(1) else candidate)
+        } catch (_: Exception) {
+            null
         }
 
         // DD <monthName or abbrev> [YYYY]
         dayMonthWordRegex.find(lowerText)?.let { match ->
-            val day = match.groupValues[1].toIntOrNull()
-            val monthKey = TurkishTextUtils.lowercaseTr(match.groupValues[2].trimEnd('.'))
+            val monthKey = match.groupValues[2].ifBlank { match.groupValues[3] }
             val month = monthMap[monthKey] ?: monthMap[TurkishTextUtils.asciiFoldTr(monthKey)]
-            val year = match.groupValues[3].toIntOrNull() ?: today.year
-            if (day != null && month != null) {
-                return try {
-                    var candidate = LocalDate.of(year, month, day)
-                    if (match.groupValues[3].isBlank() && candidate.isBefore(today)) {
-                        candidate = candidate.plusYears(1)
-                    }
-                    candidate
-                } catch (_: Exception) {
-                    null
-                }
+            if (month != null) {
+                return dateOrNull(match.groupValues[4].toIntOrNull(), month, match.groupValues[1].toInt())
             }
         }
 
-        // DD/MM[/YYYY] or DD.MM.YYYY
-        dayMonthNumericRegex.find(lowerText)?.let { match ->
-            val hasYear = match.groupValues[3].isNotBlank()
-            if (match.value.contains("/") || hasYear) {
-                val day = match.groupValues[1].toIntOrNull()
-                val month = match.groupValues[2].toIntOrNull()
-                val year = match.groupValues[3].toIntOrNull() ?: today.year
-                if (day != null && month != null && day in 1..31 && month in 1..12) {
-                    return try {
-                        var candidate = LocalDate.of(year, month, day)
-                        if (!hasYear && candidate.isBefore(today)) {
-                            candidate = candidate.plusYears(1)
-                        }
-                        candidate
-                    } catch (_: Exception) {
-                        null
-                    }
-                }
-            }
+        // DD/MM[/YYYY], DD.MM.YYYY or DD.MM next to a clock time
+        findNumericDates(lowerText).firstOrNull()?.let { match ->
+            val year = match.groupValues[3].toIntOrNull()?.let { if (it < 100) 2000 + it else it }
+            return dateOrNull(year, match.groupValues[2].toInt(), match.groupValues[1].toInt())
         }
 
-        // Weekdays (e.g. "pazartesi", "haftaya salı")
-        val nextWeekOffset = folded.contains("haftaya") || folded.contains("gelecek hafta")
+        // "ayın 28'inde"
+        monthDayRegex.find(lowerText)?.let { match ->
+            val day = match.groupValues[1].toInt()
+            val month = if (day < today.dayOfMonth) today.plusMonths(1) else today
+            return dateOrNull(month.year, month.monthValue, day)
+        }
+
+        // Weekdays with optional case suffix (e.g. "pazartesi", "cumaya", "haftaya salı")
         for ((name, dow) in weekdayMap) {
             val fName = TurkishTextUtils.asciiFoldTr(name)
-            if (Regex("""(?<![a-z])${Regex.escape(fName)}(?![a-z])""").containsMatchIn(folded)) {
-                var daysAhead = (dow.value - today.dayOfWeek.value + 7) % 7
-                if (daysAhead == 0) {
-                    daysAhead = 7
+            if (has("$fName(?:['’]?(?:ye|ya|yi|a|i|nin|in|dan|den|leri|lari|ki|si))?", folded)) {
+                if (nextWeek) {
+                    val nextMonday = today.plusDays((8 - today.dayOfWeek.value).toLong())
+                    return DateRef(nextMonday.plusDays((dow.value - 1).toLong()))
                 }
-                if (nextWeekOffset && daysAhead < 7) {
-                    daysAhead += 7
-                }
-                return today.plusDays(daysAhead.toLong())
+                val daysAhead = (dow.value - today.dayOfWeek.value + 7) % 7
+                return DateRef(today.plusDays(daysAhead.toLong()), rollsWeekly = daysAhead == 0)
             }
         }
 
-        return null
+        return if (nextWeek) DateRef(today.plusDays(7)) else null
     }
 
     private fun inferInheritedDate(
@@ -851,25 +951,34 @@ class OfflineTurkishMeetingAnalyzer(
         activeMeeting: ActiveMeetingContext?,
         recentMessages: List<AnalyzerMessage>,
         nowZdt: ZonedDateTime
-    ): LocalDate? {
+    ): DateRef? {
         val today = nowZdt.toLocalDate()
-        val timeFormatted = parsedTime.formatted()
 
-        // 1. Prefer an explicit date already attached to the matching candidate in activeMeeting
+        // 1. A new time for an already confirmed meeting keeps that meeting's day
+        if (activeMeeting?.status == MeetingStatus.CONFIRMED && activeMeeting.meetingTimeMillis != null) {
+            val current = Instant.ofEpochMilli(activeMeeting.meetingTimeMillis).atZone(zoneId)
+            val date = current.toLocalDate()
+            // After-midnight meetings belong to the previous evening; resolveDate adds that day back
+            return DateRef(if (current.hour < 6 && isAfterMidnight(parsedTime)) date.minusDays(1) else date)
+        }
+
+        // 2. Prefer an explicit date already attached to the matching candidate in activeMeeting
+        val timeFormatted = parsedTime.formatted()
         activeMeeting?.candidateTimes?.forEach { candidate ->
             if (candidate.endsWith(timeFormatted)) {
                 val candidateDate = parseDate(TurkishTextUtils.lowercaseTr(candidate), today)
-                if (candidateDate != null && !candidateDate.isBefore(today)) {
+                if (candidateDate != null && !candidateDate.date.isBefore(today)) {
                     return candidateDate
                 }
             }
         }
 
-        // 2. If active discussion exists, check recent prior messages for an explicit future date
+        // 3. If active discussion exists, check recent prior messages for an explicit future date
         if (activeMeeting?.status == MeetingStatus.DISCUSSING) {
             for (msg in recentMessages.dropLast(1).asReversed()) {
-                val priorDate = parseDate(TurkishTextUtils.lowercaseTr(msg.text), today)
-                if (priorDate != null && !priorDate.isBefore(today)) {
+                val sent = sentAt(msg, nowZdt.toInstant().toEpochMilli())
+                val priorDate = parseDate(prepareText(msg.text), sent.toLocalDate())
+                if (priorDate != null && !priorDate.date.isBefore(today)) {
                     return priorDate
                 }
             }
@@ -878,29 +987,41 @@ class OfflineTurkishMeetingAnalyzer(
         return null
     }
 
+    private fun isAfterMidnight(time: ParsedTime): Boolean =
+        time.hour < 6 && (time.explicitPeriod == PeriodHint.NIGHT || time.explicitPeriod == PeriodHint.EVENING)
+
+    /** "bu gece 1'de" said in the evening means the calendar day after. */
+    private fun resolveDate(time: ParsedTime, ref: DateRef?, sentZdt: ZonedDateTime): LocalDate {
+        val date = ref?.date ?: sentZdt.toLocalDate()
+        val alreadyThatNight = date == sentZdt.toLocalDate() && sentZdt.hour < 6
+        return if (isAfterMidnight(time) && !alreadyThatNight) date.plusDays(1) else date
+    }
+
     private fun resolveFutureDateTime(
         parsedTime: ParsedTime,
-        parsedDate: LocalDate?,
+        parsedDate: DateRef?,
+        sentZdt: ZonedDateTime,
         nowZdt: ZonedDateTime
     ): ZonedDateTime? {
-        val targetDate = parsedDate ?: nowZdt.toLocalDate()
-        val candidate = ZonedDateTime.of(targetDate, LocalTime.of(parsedTime.hour, parsedTime.minute), zoneId)
-        val graceCutoff = nowZdt.minusMinutes(1)
-        if (candidate.isAfter(graceCutoff)) {
-            return candidate
+        var candidate = resolveDate(parsedTime, parsedDate, sentZdt)
+            .atTime(LocalTime.of(parsedTime.hour, parsedTime.minute))
+            .atZone(zoneId)
+        if (parsedDate?.rollsWeekly == true && candidate.isBefore(sentZdt)) {
+            candidate = candidate.plusWeeks(1)
         }
         // Strict past-time rejection! Never roll past times forward unless the user explicitly specified a future date
-        return null
+        return candidate.takeIf { it.isAfter(nowZdt.minusMinutes(1)) }
     }
 
     private fun formatCandidateLabel(
         parsedTime: ParsedTime,
-        parsedDate: LocalDate?,
+        parsedDate: DateRef?,
+        sentZdt: ZonedDateTime,
         nowZdt: ZonedDateTime
     ): String {
-        return if (parsedDate != null && parsedDate != nowZdt.toLocalDate()) {
-            val zdt = ZonedDateTime.of(parsedDate, LocalTime.of(parsedTime.hour, parsedTime.minute), zoneId)
-            zdt.format(displayDateTimeFormatter)
+        val date = resolveDate(parsedTime, parsedDate, sentZdt)
+        return if (date != nowZdt.toLocalDate()) {
+            date.atTime(parsedTime.hour, parsedTime.minute).atZone(zoneId).format(displayDateTimeFormatter)
         } else {
             parsedTime.formatted()
         }
@@ -919,13 +1040,12 @@ class OfflineTurkishMeetingAnalyzer(
         // Otherwise look back at prior messages (most recent proposal before "tamam/olur/anlaştık")
         val prior = recentMessages.dropLast(1).asReversed()
         for (msg in prior) {
-            val lower = TurkishTextUtils.lowercaseTr(msg.text)
-            val date = parseDate(lower, nowZdt.toLocalDate())
-            val times = extractTimes(msg.text, lower, date, nowZdt)
-            if (times.size == 1) {
-                val resolved = resolveFutureDateTime(times.first(), date, nowZdt)
-                if (resolved != null) return resolved
-            }
+            val lower = prepareText(msg.text)
+            val sent = sentAt(msg, nowZdt.toInstant().toEpochMilli())
+            val date = parseDate(lower, sent.toLocalDate())
+            val time = extractTimes(lower, date?.date, sent).singleOrNull() ?: continue
+            val effectiveDate = date ?: inferInheritedDate(time, activeMeeting, recentMessages, nowZdt)
+            resolveFutureDateTime(time, effectiveDate, sent, nowZdt)?.let { return it }
         }
         return null
     }
@@ -933,9 +1053,8 @@ class OfflineTurkishMeetingAnalyzer(
     private fun parseCandidateLabelToFuture(label: String, nowZdt: ZonedDateTime): ZonedDateTime? {
         val lower = TurkishTextUtils.lowercaseTr(label)
         val date = parseDate(lower, nowZdt.toLocalDate())
-        val times = extractTimes(label, lower, date, nowZdt)
-        if (times.isEmpty()) return null
-        return resolveFutureDateTime(times.first(), date, nowZdt)
+        val time = extractTimes(lower, date?.date, nowZdt).firstOrNull() ?: return null
+        return resolveFutureDateTime(time, date, nowZdt, nowZdt)
     }
 
     private fun inferMeetingTitle(

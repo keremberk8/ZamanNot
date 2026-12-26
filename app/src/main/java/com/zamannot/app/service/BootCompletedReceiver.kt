@@ -18,7 +18,9 @@ class BootCompletedReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val settings = app.container.appPreferences.getSettings()
-                if (settings.foregroundMonitoringEnabled) {
+                if (settings.foregroundMonitoringEnabled ||
+                    (settings.whatsAppBridgeEnabled && settings.isBridgeConfigured)
+                ) {
                     MonitoringForegroundService.start(context, settings.notionSyncIntervalMinutes)
                 }
 

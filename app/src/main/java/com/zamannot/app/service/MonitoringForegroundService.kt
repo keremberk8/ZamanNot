@@ -35,16 +35,20 @@ class MonitoringForegroundService : Service() {
         val initialInterval = intent?.getIntExtra(EXTRA_INTERVAL_MINUTES, 1) ?: 1
 
         val notification = notificationHelper.buildMonitoringNotification(initialInterval)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            ServiceCompat.startForeground(
-                this,
-                NotificationHelper.MONITORING_NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
-            )
-        } else {
-            startForeground(NotificationHelper.MONITORING_NOTIFICATION_ID, notification)
+        // Android 15 limits dataSync services to 6 h/day and forbids starting them at boot,
+        // which would silently stop the bridge that covers muted and archived chats.
+        val serviceType = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE ->
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            else -> 0
         }
+        ServiceCompat.startForeground(
+            this,
+            NotificationHelper.MONITORING_NOTIFICATION_ID,
+            notification,
+            serviceType
+        )
 
         startPollingLoop()
         return START_STICKY

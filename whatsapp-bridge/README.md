@@ -3,7 +3,7 @@
 Android'de WhatsApp'ın **arşivdeki** ve **bildirimleri susturulmuş** sohbetleri için bildirim üretmemesi nedeniyle, bu küçük köprü servisi WhatsApp'ın **Bağlı Cihazlar (Linked Devices)** protokolüyle çalışarak arşivli ve sessiz dahil **tüm grup ve birebir mesajları anlık olarak** ZamanNot'a aktarır.
 
 - **Salt-okunurdur:** Hiçbir zaman mesaj göndermez (`sendMessage` çağrısı içermez).
-- **Eski mesajları atlar:** Başlangıç anından önceki geçmiş sohbetleri aktarmaz.
+- **Eski mesajları atlar:** İlk kurulumdan önceki sohbetleri aktarmaz; köprü kapalıyken gelen mesajları (en fazla 48 saat) yeniden açılınca alır.
 - **8 haneli kodla eşleşir:** QR okutmaya bile gerek kalmadan telefon numaranla bağlanır.
 
 ## Seçenek 1: Doğrudan Android Telefonda (Termux ile — Bilgisayar Gerekmez)

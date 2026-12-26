@@ -17,7 +17,10 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         super.onNotificationPosted(sbn)
-        if (sbn == null) return
+        ingest(sbn ?: return)
+    }
+
+    private fun ingest(sbn: StatusBarNotification) {
         val pkg = sbn.packageName ?: return
         if (pkg !in WhatsAppNotificationParser.WHATSAPP_PACKAGES) return
 
@@ -45,6 +48,8 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
                 app.container.appPreferences.ensureGlobalEnabledTimestamp()
             }
         }
+        // Catch up on messages that arrived while the listener was disconnected (deduplicated on insert)
+        runCatching { activeNotifications }.getOrNull()?.sortedBy { it.postTime }?.forEach(::ingest)
     }
 
     override fun onDestroy() {

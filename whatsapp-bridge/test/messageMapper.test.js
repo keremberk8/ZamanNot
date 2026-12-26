@@ -63,3 +63,22 @@ test("mapBaileysMessage ignores status broadcasts and stale pre-start history", 
   );
   assert.equal(oldMsg, null);
 });
+
+test("extractTextContent unwraps captioned documents and edited messages", () => {
+  assert.equal(
+    extractTextContent({ documentWithCaptionMessage: { message: { documentMessage: { caption: "Sunum 14:00" } } } }),
+    "Sunum 14:00"
+  );
+  assert.equal(extractTextContent({ editedMessage: { message: { conversation: "Toplantı 16:00" } } }), "Toplantı 16:00");
+});
+
+test("own and incoming direct messages share one chat name", () => {
+  const chat = "905551234567@s.whatsapp.net";
+  const opts = { seq: 1, groupNameMap: new Map([[chat, "Ayşe"]]) };
+  const incoming = mapBaileysMessage(
+    { key: { remoteJid: chat, fromMe: false }, pushName: "Ayşe K.", message: { conversation: "15:00?" } }, opts
+  );
+  const own = mapBaileysMessage({ key: { remoteJid: chat, fromMe: true }, message: { conversation: "Olur" } }, opts);
+  assert.equal(incoming.groupName, "Ayşe");
+  assert.equal(own.groupName, incoming.groupName);
+});

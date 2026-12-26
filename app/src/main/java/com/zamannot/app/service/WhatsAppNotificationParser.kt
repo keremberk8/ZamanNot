@@ -293,6 +293,8 @@ object WhatsAppNotificationParser {
         if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return emptyList()
 
         val extras = notification.extras ?: return emptyList()
+        // `when` is the message time and survives re-posts; postTime changes on every notification update
+        val messageTimeMillis = notification.`when`.takeIf { it in 1..postTimeMillis } ?: postTimeMillis
 
         // 1. Prefer NotificationCompat.MessagingStyle (richest multi-message payload)
         val messagingStyle = NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification)
@@ -313,7 +315,7 @@ object WhatsAppNotificationParser {
                 conversationTitle = convTitle,
                 fallbackTitle = fallbackTitle,
                 messages = styleMessages,
-                postTimeMillis = postTimeMillis
+                postTimeMillis = messageTimeMillis
             )
             if (parsedStyle.isNotEmpty()) return parsedStyle
         }
@@ -332,7 +334,7 @@ object WhatsAppNotificationParser {
                 rawTitle = title,
                 conversationTitle = convTitle,
                 lines = lines,
-                postTimeMillis = postTimeMillis
+                postTimeMillis = messageTimeMillis
             )
             if (parsedLines.isNotEmpty()) return parsedLines
         }
@@ -345,8 +347,8 @@ object WhatsAppNotificationParser {
                 groupDisplayName = parsed.groupDisplayName,
                 senderName = parsed.senderName,
                 messageText = parsed.messageText,
-                timestampMillis = postTimeMillis,
-                dedupKey = buildDedupKey(groupKey, parsed.senderName, parsed.messageText, postTimeMillis),
+                timestampMillis = messageTimeMillis,
+                dedupKey = buildDedupKey(groupKey, parsed.senderName, parsed.messageText, messageTimeMillis),
                 packageName = packageName,
                 isGroup = parsed.isGroup
             )

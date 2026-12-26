@@ -114,6 +114,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             container.meetingNoteDao.expirePastMeetings(now, now - 15 * 60_000L)
+            // Restart live tracking if the OS stopped the service since the last launch
+            val s = container.appPreferences.getSettings()
+            if (s.foregroundMonitoringEnabled || (s.whatsAppBridgeEnabled && s.isBridgeConfigured)) {
+                MonitoringForegroundService.start(app, s.notionSyncIntervalMinutes)
+            }
         }
     }
 
@@ -248,7 +253,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun manuallyConfirmDiscussingMeeting(meeting: MeetingNoteEntity, candidateLabel: String) {
         viewModelScope.launch {
-            val parsedMillis = parseCandidateLabelManual(candidateLabel)
+            // Keeps the day of labels like "29 Ara 15:00"; the fallback only knows bare clock times
+            val parsedMillis = container.offlineAnalyzer.parseCandidateLabelMillis(candidateLabel)
+                ?: parseCandidateLabelManual(candidateLabel)
             if (parsedMillis == null) {
                 emitMessage("Saat '$candidateLabel' çözümlenemedi.")
                 return@launch
@@ -500,7 +507,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             container.trackedGroupDao.setMuted(group.groupKey, muted)
             emitMessage(
-                if (muted) "${group.displayName} sessize alındı."
+                if (muted) "${group.displayName} takibi kapatıldı."
                 else "${group.displayName} tekrar takibe alındı."
             )
         }

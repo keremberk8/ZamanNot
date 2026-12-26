@@ -69,7 +69,7 @@ object WhatsAppExportParser {
 
         for (rawLine in trimmed.lines()) {
             val line = rawLine.trimEnd()
-            val header = parseLineHeader(line, zoneId)
+            val header = parseLineHeader(line, zoneId, nowMillis)
             if (header != null) {
                 matchedAnyTimestamped = true
                 val (sender, body, ts) = header
@@ -119,7 +119,7 @@ object WhatsAppExportParser {
         )
     }
 
-    private fun parseLineHeader(line: String, zoneId: ZoneId): Triple<String, String, Long>? {
+    private fun parseLineHeader(line: String, zoneId: ZoneId, nowMillis: Long): Triple<String, String, Long>? {
         US_AMPM_REGEX.matchEntire(line)?.let { m ->
             val month = m.groupValues[1].toIntOrNull() ?: return null
             val day = m.groupValues[2].toIntOrNull() ?: return null
@@ -135,7 +135,7 @@ object WhatsAppExportParser {
                 ampm == "pm" && rawHour in 1..11 -> rawHour + 12
                 else -> rawHour
             }
-            val ts = safeToEpochMillis(year, month, day, hour, minute, second, zoneId) ?: return null
+            val ts = resolveTimestamp(year, month, day, hour, minute, second, zoneId, nowMillis) ?: return null
             return Triple(sender, body, ts)
         }
 
@@ -148,11 +148,22 @@ object WhatsAppExportParser {
             val second = m.groupValues[6].toIntOrNull() ?: 0
             val sender = m.groupValues[7].trim()
             val body = m.groupValues[8]
-            val ts = safeToEpochMillis(year, month, day, hour, minute, second, zoneId) ?: return null
+            val ts = resolveTimestamp(year, month, day, hour, minute, second, zoneId, nowMillis) ?: return null
             return Triple(sender, body, ts)
         }
 
         return null
+    }
+
+    /** Day/month order depends on the phone's locale; swap it when the default order is invalid or in the future. */
+    private fun resolveTimestamp(
+        year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int, zoneId: ZoneId, nowMillis: Long
+    ): Long? {
+        val latestPlausible = nowMillis + 24L * 3600_000L
+        val primary = safeToEpochMillis(year, month, day, hour, minute, second, zoneId)
+        if (primary != null && primary <= latestPlausible) return primary
+        val swapped = safeToEpochMillis(year, day, month, hour, minute, second, zoneId)
+        return swapped?.takeIf { it <= latestPlausible } ?: primary
     }
 
     private fun normalizeYear(y: Int): Int = if (y < 100) 2000 + y else y

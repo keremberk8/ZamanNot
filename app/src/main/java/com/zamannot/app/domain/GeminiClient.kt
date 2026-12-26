@@ -306,7 +306,8 @@ class GeminiMeetingAnalyzer(
 ) : AiMeetingAnalyzer {
 
     private val displayTimeFormatter = DateTimeFormatter.ofPattern("HH:mm", TurkishTextUtils.TR_LOCALE)
-    private val isoFormatter = DateTimeFormatter.ISO_OFFSET_DATE_TIME
+    // The weekday lets the model resolve "cuma" / "haftaya salı" without calendar arithmetic
+    private val isoFormatter = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssxxx EEEE", TurkishTextUtils.TR_LOCALE)
 
     private val meetingSchema: JsonObject = buildJsonObject {
         put("type", "object")
@@ -384,6 +385,7 @@ class GeminiMeetingAnalyzer(
             6. Mevcut toplantı iptal edildiyse status="CANCELLED" yap.
             7. source_message_index alanı, kararı/saati bildiren GERÇEK mesajın 0-tabanlı indeksidir.
             8. Toplantıyla veya etkinlik saatiyle ilgisi olmayan normal sohbetler -> status="NONE".
+            10. "yarın", "bugün", "cuma" gibi göreli ifadeleri, geçtiği MESAJIN kendi tarihine göre hesapla (şu anki zamana göre değil).
             $keywordLine
         """.trimIndent()
 

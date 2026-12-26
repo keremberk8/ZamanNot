@@ -180,7 +180,9 @@ object AlarmScheduler {
             alarmDao.deleteById(existing.id)
         }
 
-        val leadPrefix = if (leadMinutes > 0) "$leadMinutes dk sonra · " else ""
+        // The alarm may be clamped closer to the meeting than the requested lead time
+        val actualLead = (meetingMillis - triggerMillis + 30_000L) / 60_000L
+        val leadPrefix = if (actualLead > 0) "$actualLead dk sonra · " else ""
         val quoteSnippet = meeting.sourceMessageText.trim().take(90)
         val subtitle = buildString {
             append(leadPrefix)
