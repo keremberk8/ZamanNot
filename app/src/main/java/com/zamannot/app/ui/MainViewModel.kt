@@ -447,6 +447,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             container.notionTaskDao.setCompleted(pageId, completed)
             if (completed) {
                 container.notionTaskDao.markRead(pageId)
+                // A finished task must not ring later
+                container.alarmDao.getBySource(AlarmScheduler.SOURCE_NOTION, pageId)?.let { alarm ->
+                    AlarmScheduler.cancelAlarm(app, alarm.id)
+                    container.alarmDao.deleteById(alarm.id)
+                    container.notionTaskDao.markAlarmSet(pageId, false)
+                }
             }
             WidgetUpdater.refreshAll(app)
         }
